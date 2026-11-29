@@ -135,7 +135,7 @@
         <!-- -------------------------------------------------------------
          * HERO VISUAL: 1:1 PIXEL-PERFECT INTERACTIVE SIMULATION OF RAIDR (HIDDEN ON MOBILE)
          * ------------------------------------------------------------- -->
-        <section id="simulator" class="hidden md:block max-w-5xl mx-auto px-6 mb-28">
+        <section id="simulator" class="hidden md:block max-w-5xl mx-auto px-6 mb-20">
             <div class="text-center mb-6">
                 <span class="text-[11px] font-mono font-bold text-emerald-400 uppercase tracking-widest">Interactive Desktop Interface</span>
                 <h2 class="text-2xl sm:text-3xl font-bold text-white mt-1.5 font-clash">Experience the Real RaidR UI in Your Browser</h2>
@@ -684,6 +684,107 @@
         </section>
 
         <!-- -------------------------------------------------------------
+         * LIVE AUTONOMOUS ATTACK SHOWCASE (HOME VILLAGE & BUILDER BASE)
+         * ------------------------------------------------------------- -->
+        <section id="live-attack" class="max-w-5xl mx-auto px-6 mb-28">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-5 mb-6">
+                <div>
+                    <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full web-theme-badge border text-[11px] font-mono font-bold uppercase tracking-widest mb-2.5">
+                        <span class="live-attack-pulse-dot" aria-hidden="true"></span>
+                        <span>Live Autonomous Replay &bull; 2.0x Speed</span>
+                    </div>
+                    <h2 class="text-2xl sm:text-3xl font-bold text-white font-clash tracking-tight">Witness the live autonomous Attack!</h2>
+                </div>
+
+                <!-- Village Mode Switcher -->
+                <div class="live-attack-switcher" role="group" aria-label="Select village attack replay">
+                    <button
+                        type="button"
+                        id="btn-attack-hv"
+                        class="live-attack-tab is-active"
+                        data-village="hv"
+                        data-video-src="homevill.mp4"
+                        data-village-label="Home Village"
+                        aria-pressed="true"
+                    >
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z"/>
+                        </svg>
+                        <span>Home Village</span>
+                    </button>
+                    <button
+                        type="button"
+                        id="btn-attack-bb"
+                        class="live-attack-tab"
+                        data-village="bb"
+                        data-video-src="builderb.mp4"
+                        data-village-label="Builder Base"
+                        aria-pressed="false"
+                    >
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/>
+                        </svg>
+                        <span>Builder Base</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Glass Video Showcase Frame -->
+            <div id="live-attack-card" class="glass-panel live-attack-card p-2 sm:p-3">
+                <div class="live-attack-stage">
+                    <video
+                        id="live-attack-video"
+                        class="live-attack-video"
+                        src="homevill.mp4"
+                        preload="metadata"
+                        loop
+                        muted
+                        playsinline
+                    ></video>
+
+                    <!-- Top Subtle HUD Overlay -->
+                    <div class="live-attack-hud">
+                        <div class="live-attack-hud-pill">
+                            <span class="live-attack-hud-indicator" aria-hidden="true"></span>
+                            <span id="live-attack-mode-label">Home Village</span>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="live-attack-hud-pill font-mono">2.0x LOOP</span>
+                            <button
+                                type="button"
+                                id="btn-live-attack-toggle"
+                                class="live-attack-hud-btn hidden"
+                                aria-label="Pause attack replay"
+                            >
+                                Pause
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Prominent Center Play Overlay -->
+                    <div id="live-attack-overlay" class="live-attack-overlay">
+                        <button
+                            type="button"
+                            id="btn-live-attack-play"
+                            class="live-attack-play-btn web-theme-accent-btn"
+                            aria-label="Play live autonomous attack video at 2x speed"
+                        >
+                            <span class="live-attack-play-icon" aria-hidden="true">
+                                <svg class="w-7 h-7 sm:w-8 sm:h-8 translate-x-0.5" fill="currentColor" viewBox="0 0 24 24">
+                                    <path d="M8 5.14v14l11-7-11-7z"/>
+                                </svg>
+                            </span>
+                        </button>
+                        <div class="live-attack-overlay-caption">
+                            <span class="text-sm sm:text-base font-bold text-white tracking-tight">Play <span id="live-attack-overlay-village">Home Village</span> Attack</span>
+                            <span class="text-[11px] font-mono text-slate-300/90">Continuous autonomous battle replay at 2.0x speed</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- -------------------------------------------------------------
          * TECHNICAL HIGHLIGHTS & ARCHITECTURE (INFINITE MOMENTUM CAROUSEL STRIP)
          * ------------------------------------------------------------- -->
         <section id="features" class="relative w-full overflow-hidden py-6 mb-28 select-none">
@@ -859,6 +960,154 @@
                         </div>
                     </div>
 
+                </div>
+            </div>
+        </section>
+
+        <!-- -------------------------------------------------------------
+         * FLEXIBLE EMULATOR & BACKEND SWITCHER SHOWCASE
+         * ------------------------------------------------------------- -->
+        <section id="emulator-flexibility" class="max-w-5xl mx-auto px-6 mb-28">
+            <div class="text-center mb-8">
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full web-theme-badge border text-[11px] font-mono font-bold uppercase tracking-widest mb-3">
+                    <span>Backend Flexibility</span>
+                </div>
+                <h2 class="text-2xl sm:text-3xl font-bold text-white font-clash tracking-tight">Don't want to use Google Play Games?, you've got flexibility</h2>
+                <p class="text-xs sm:text-sm text-slate-400 mt-2.5 max-w-2xl mx-auto leading-relaxed">
+                    RaidR defaults to Google Play Games (PC) with zero setup, while letting you switch to BlueStacks, LDPlayer, Nox, MEmu, MuMu via ADB, or any custom Win32 emulator anytime. Click the <span class="text-white font-medium">Emulator / Backend</span> selector below to preview each connection mode interactively.
+                </p>
+            </div>
+
+            <!-- Interactive Replica of Settings -> Game Window & Emulator -->
+            <div class="glass-panel emu-flex-card p-5 sm:p-6">
+                <div class="emu-flex-section-title">GAME WINDOW &amp; EMULATOR</div>
+
+                <!-- Dropdown Control Row -->
+                <div class="emu-flex-control-row">
+                    <label for="emu-backend-trigger" class="emu-flex-label">Emulator / Backend:</label>
+                    <div class="emu-flex-select-wrap">
+                        <button
+                            type="button"
+                            id="emu-backend-trigger"
+                            class="emu-flex-select-btn"
+                            aria-haspopup="listbox"
+                            aria-expanded="false"
+                        >
+                            <span id="emu-backend-selected-text">Google Play Games (PC) — Default</span>
+                            <svg class="w-4 h-4 shrink-0 text-slate-400 emu-flex-chevron" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                            </svg>
+                        </button>
+
+                        <!-- Floating Popup List Matching Qt Window Dropdown -->
+                        <div id="emu-backend-menu" class="emu-flex-dropdown-menu hidden" role="listbox" aria-label="Emulator backend choices">
+                            <button
+                                type="button"
+                                class="emu-flex-option is-active"
+                                role="option"
+                                aria-selected="true"
+                                data-backend="gpg"
+                                data-label="Google Play Games (PC) — Default"
+                            >
+                                Google Play Games (PC) — Default
+                            </button>
+                            <button
+                                type="button"
+                                class="emu-flex-option"
+                                role="option"
+                                aria-selected="false"
+                                data-backend="adb"
+                                data-label="Android Emulator (ADB) — BlueStacks / LDPlayer / Nox / MEmu / MuMu"
+                            >
+                                Android Emulator (ADB) — BlueStacks / LDPlayer / Nox / MEmu / MuMu
+                            </button>
+                            <button
+                                type="button"
+                                class="emu-flex-option"
+                                role="option"
+                                aria-selected="false"
+                                data-backend="win32"
+                                data-label="Other Emulator Window (Win32)"
+                            >
+                                Other Emulator Window (Win32)
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Dynamic Status Line -->
+                <div id="emu-backend-status" class="emu-flex-status">
+                    Using Google Play Games auto-detect.
+                </div>
+
+                <!-- Panel 1 & 3: Win32 Window Picker (GPG Default / Custom Win32 Window) -->
+                <div id="emu-panel-win32" class="space-y-3">
+                    <p id="emu-win32-hint" class="text-xs text-slate-400 leading-relaxed">
+                        RaidR auto-detects the Google Play Games Clash of Clans window by default. If it attaches to the wrong window, select the game window below and click "Use selected".
+                    </p>
+
+                    <div id="emu-window-list" class="emu-flex-window-list" role="listbox" aria-label="Detected desktop windows">
+                        <button type="button" class="emu-flex-window-row is-game-row is-selected" data-window="Clash of Clans (CROSVM_1)">
+                            <span>Clash of Clans — game surface detected (CROSVM_1)</span>
+                            <span class="emu-flex-row-tag">READY</span>
+                        </button>
+                        <button type="button" class="emu-flex-window-row" data-window="BasePilot-master / Alternative Emulator Support">
+                            <span>BasePilot-master / Alternative Emulator Support — no game surface (Chrome_WidgetWin_1)</span>
+                        </button>
+                        <button type="button" class="emu-flex-window-row" data-window="RaidR">
+                            <span>RaidR — no game surface (Qt6112QWindowIcon)</span>
+                        </button>
+                        <button type="button" class="emu-flex-window-row" data-window="Task Manager">
+                            <span>Task Manager — no game surface (TaskManagerWindow)</span>
+                        </button>
+                        <button type="button" class="emu-flex-window-row" data-window="Windows Input Experience">
+                            <span>Windows Input Experience — no game surface (Windows.UI.Core.CoreWindow)</span>
+                        </button>
+                    </div>
+
+                    <div id="emu-surface-row" class="hidden flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                        <span class="text-xs text-slate-400 shrink-0">Target surface:</span>
+                        <select id="emu-surface-select" class="emu-flex-native-select">
+                            <option value="auto">Auto (best render child or window)</option>
+                            <option value="top_level">Top-level client area</option>
+                        </select>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 pt-1">
+                        <button type="button" class="emu-flex-action-btn" data-emu-action="refresh">Refresh</button>
+                        <button type="button" class="emu-flex-action-btn" data-emu-action="test">Test</button>
+                        <button type="button" class="emu-flex-action-btn is-primary" data-emu-action="use">Use selected</button>
+                        <button type="button" class="emu-flex-action-btn" data-emu-action="auto">Auto-detect</button>
+                    </div>
+                </div>
+
+                <!-- Panel 2: Android Emulator (ADB) Configuration -->
+                <div id="emu-panel-adb" class="hidden space-y-3">
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Connect to BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu, or any Android emulator with ADB enabled at 16:9 or 16:10 resolution.
+                    </p>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div class="emu-flex-field">
+                            <label class="emu-flex-field-label">Emulator preset:</label>
+                            <div class="flex flex-wrap gap-1.5" id="emu-adb-presets">
+                                <button type="button" class="emu-flex-preset-pill is-active" data-port="127.0.0.1:5555" data-emu-name="BlueStacks">BlueStacks</button>
+                                <button type="button" class="emu-flex-preset-pill" data-port="127.0.0.1:5555" data-emu-name="LDPlayer">LDPlayer</button>
+                                <button type="button" class="emu-flex-preset-pill" data-port="127.0.0.1:62001" data-emu-name="NoxPlayer">Nox</button>
+                                <button type="button" class="emu-flex-preset-pill" data-port="127.0.0.1:21503" data-emu-name="MEmu">MEmu</button>
+                                <button type="button" class="emu-flex-preset-pill" data-port="127.0.0.1:16384" data-emu-name="MuMu Player">MuMu</button>
+                            </div>
+                        </div>
+
+                        <div class="emu-flex-field">
+                            <label for="emu-adb-endpoint" class="emu-flex-field-label">Address (host:port):</label>
+                            <div class="flex items-center gap-2">
+                                <input id="emu-adb-endpoint" type="text" value="127.0.0.1:5555" class="emu-flex-input font-mono flex-1" aria-label="ADB endpoint address">
+                                <button type="button" id="emu-adb-connect-btn" class="emu-flex-action-btn is-primary">Connect</button>
+                                <button type="button" id="emu-adb-scan-btn" class="emu-flex-action-btn">Scan Ports</button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
         </section>

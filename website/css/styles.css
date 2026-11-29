@@ -1404,3 +1404,511 @@ html.lenis, html.lenis body {
     }
 }
 
+/* --------------------------------------------------------------------------
+ * 18. LIVE AUTONOMOUS ATTACK VIDEO SHOWCASE
+ * -------------------------------------------------------------------------- */
+.live-attack-pulse-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--accent-primary);
+    box-shadow: 0 0 8px var(--accent-glow);
+}
+
+.live-attack-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.375rem;
+    border-radius: 14px;
+    background: rgba(14, 18, 27, 0.82);
+    border: 1px solid var(--web-border-light);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.75);
+    align-self: flex-start;
+}
+
+.live-attack-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.55rem 1.05rem;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--web-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease, background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    white-space: nowrap;
+}
+
+.live-attack-tab:hover {
+    color: #FFFFFF;
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.live-attack-tab.is-active {
+    color: #FFFFFF;
+    background: var(--accent-btn-bg);
+    box-shadow: var(--accent-btn-shadow);
+    border-color: rgba(255, 255, 255, 0.16);
+}
+
+.live-attack-tab:focus-visible,
+.live-attack-play-btn:focus-visible,
+.live-attack-hud-btn:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+}
+
+.live-attack-card {
+    border-color: var(--web-border-light);
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.live-attack-card.is-playing {
+    border-color: var(--accent-badge-border);
+    box-shadow: 0 24px 55px -16px rgba(0, 0, 0, 0.9),
+                0 0 32px -10px var(--accent-glow);
+}
+
+.live-attack-stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #06080C;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.live-attack-video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    cursor: pointer;
+}
+
+.live-attack-hud {
+    position: absolute;
+    top: 0.75rem;
+    left: 0.75rem;
+    right: 0.75rem;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    pointer-events: none;
+}
+
+.live-attack-hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.32rem 0.7rem;
+    border-radius: 9999px;
+    background: rgba(8, 10, 13, 0.74);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #E2E8F0;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+}
+
+.live-attack-hud-indicator {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: var(--accent-primary);
+}
+
+.live-attack-hud-btn {
+    pointer-events: auto;
+    padding: 0.32rem 0.75rem;
+    border-radius: 9999px;
+    background: rgba(8, 10, 13, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #FFFFFF;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.live-attack-hud-btn:hover {
+    background: rgba(20, 25, 35, 0.92);
+    border-color: var(--accent-primary);
+}
+
+.live-attack-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.9rem;
+    padding: 1rem;
+    text-align: center;
+    background: radial-gradient(circle at center, rgba(8, 10, 13, 0.28) 0%, rgba(8, 10, 13, 0.68) 100%);
+    transition: opacity 0.28s ease, visibility 0.28s ease;
+}
+
+.live-attack-overlay.is-hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.live-attack-play-btn {
+    position: relative;
+    width: 4.5rem;
+    height: 4.5rem;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #FFFFFF;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transform: translateZ(0);
+}
+
+.live-attack-play-btn:hover {
+    transform: scale(1.07);
+}
+
+.live-attack-play-btn:active {
+    transform: scale(0.97);
+}
+
+.live-attack-overlay-caption {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.45rem 0.95rem;
+    border-radius: 9999px;
+    background: rgba(8, 10, 13, 0.68);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+
+@media (max-width: 639px) {
+    .live-attack-switcher {
+        width: 100%;
+    }
+    .live-attack-tab {
+        flex: 1 1 0;
+        justify-content: center;
+        padding: 0.55rem 0.75rem;
+    }
+    .live-attack-play-btn {
+        width: 3.75rem;
+        height: 3.75rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .live-attack-tab,
+    .live-attack-overlay,
+    .live-attack-play-btn,
+    .live-attack-card {
+        transition: none !important;
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * 19. FLEXIBLE EMULATOR & BACKEND SELECTOR CARD
+ * -------------------------------------------------------------------------- */
+.emu-flex-card {
+    background: rgba(11, 18, 22, 0.86);
+    border: 1px solid var(--web-border-light);
+    position: relative;
+    overflow: visible;
+}
+
+.emu-flex-section-title {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+    color: var(--web-text-muted);
+    margin-bottom: 14px;
+}
+
+.emu-flex-control-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 12px;
+}
+
+.emu-flex-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: #F1F5F9;
+    white-space: nowrap;
+}
+
+.emu-flex-select-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.emu-flex-select-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: rgba(14, 24, 29, 0.92);
+    border: 1px solid var(--web-border-light);
+    color: #F8FAFC;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.emu-flex-select-btn:hover,
+.emu-flex-select-btn.is-open {
+    border-color: var(--accent-primary);
+    box-shadow: 0 0 0 1px var(--accent-badge-border);
+}
+
+.emu-flex-select-btn.is-open .emu-flex-chevron {
+    transform: rotate(180deg);
+}
+
+.emu-flex-chevron {
+    transition: transform 0.2s ease;
+}
+
+#emu-backend-selected-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.emu-flex-dropdown-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 60;
+    background: #0D131F;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 11px;
+    padding: 6px;
+    box-shadow: 0 22px 50px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.emu-flex-card .hidden,
+.emu-flex-dropdown-menu.hidden {
+    display: none !important;
+}
+
+.emu-flex-option {
+    width: 100%;
+    text-align: left;
+    padding: 11px 14px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: #CBD5E1;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.emu-flex-option:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: #FFFFFF;
+}
+
+.emu-flex-option.is-active {
+    background: var(--accent-btn-bg);
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: 0 4px 16px -4px var(--accent-glow);
+}
+
+.emu-flex-status {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent-primary);
+    margin-bottom: 10px;
+}
+
+.emu-flex-window-list {
+    background: rgba(6, 10, 14, 0.65);
+    border: 1px solid var(--web-border);
+    border-radius: 9px;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 170px;
+    overflow-y: auto;
+}
+
+.emu-flex-window-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    text-align: left;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #94A3B8;
+    font-size: 12px;
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.emu-flex-window-row:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: #E2E8F0;
+}
+
+.emu-flex-window-row.is-selected {
+    background: var(--accent-badge-bg);
+    border-color: var(--accent-badge-border);
+    color: #F8FAFC;
+    font-weight: 600;
+}
+
+.emu-flex-row-tag {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--accent-badge-text);
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--accent-badge-border);
+    flex-shrink: 0;
+}
+
+.emu-flex-action-btn {
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--web-border-light);
+    background: rgba(255, 255, 255, 0.06);
+    color: #E2E8F0;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.emu-flex-action-btn:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.emu-flex-action-btn.is-primary {
+    background: var(--accent-btn-bg);
+    border-color: rgba(255, 255, 255, 0.18);
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: var(--accent-btn-shadow);
+}
+
+.emu-flex-action-btn.is-primary:hover {
+    background: var(--accent-btn-hov);
+}
+
+.emu-flex-field {
+    background: rgba(6, 10, 14, 0.52);
+    border: 1px solid var(--web-border);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.emu-flex-field-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--web-text-muted);
+}
+
+.emu-flex-preset-pill {
+    padding: 5px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--web-border);
+    background: rgba(255, 255, 255, 0.04);
+    color: #CBD5E1;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.emu-flex-preset-pill:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: #FFFFFF;
+}
+
+.emu-flex-preset-pill.is-active {
+    background: var(--accent-badge-bg);
+    border-color: var(--accent-badge-border);
+    color: var(--accent-badge-text);
+}
+
+.emu-flex-input,
+.emu-flex-native-select {
+    background: rgba(14, 18, 27, 0.9);
+    border: 1px solid var(--web-border-light);
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: #F8FAFC;
+    font-size: 12px;
+    outline: none;
+}
+
+.emu-flex-input:focus,
+.emu-flex-native-select:focus {
+    border-color: var(--accent-primary);
+}
+
+@media (max-width: 639px) {
+    .emu-flex-control-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+    .emu-flex-option {
+        font-size: 12px;
+        padding: 10px 11px;
+    }
+}
+
