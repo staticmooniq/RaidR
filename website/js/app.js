@@ -241,6 +241,8 @@ document.addEventListener('DOMContentLoaded', () => {
     init3DParallaxCards();
     initInfiniteMomentumCarousel();
     initLiveReleaseSync();
+    initLiveAttackShowcase();
+    initEmulatorFlexibilityShowcase();
 });
 
 /* -------------------------------------------------------------
@@ -1204,4 +1206,293 @@ function initMacOSSmoothScroll() {
     });
 
     window.lenis = lenis;
+}
+
+/* -------------------------------------------------------------
+ * 19. LIVE AUTONOMOUS ATTACK VIDEO SHOWCASE (2X LOOP + VILLAGE SWITCHER)
+ * ------------------------------------------------------------- */
+function initLiveAttackShowcase() {
+    const video = document.getElementById('live-attack-video');
+    const card = document.getElementById('live-attack-card');
+    const overlay = document.getElementById('live-attack-overlay');
+    const playBtn = document.getElementById('btn-live-attack-play');
+    const toggleBtn = document.getElementById('btn-live-attack-toggle');
+    const modeLabel = document.getElementById('live-attack-mode-label');
+    const overlayVillageLabel = document.getElementById('live-attack-overlay-village');
+    const tabs = document.querySelectorAll('.live-attack-tab');
+
+    if (!video || !overlay || !playBtn || tabs.length === 0) return;
+
+    const TARGET_PLAYBACK_RATE = 2.0;
+
+    function enforcePlaybackSpeed() {
+        video.defaultPlaybackRate = TARGET_PLAYBACK_RATE;
+        if (video.playbackRate !== TARGET_PLAYBACK_RATE) {
+            video.playbackRate = TARGET_PLAYBACK_RATE;
+        }
+    }
+
+    function setPlayingUI(isPlaying) {
+        if (card) card.classList.toggle('is-playing', isPlaying);
+        overlay.classList.toggle('is-hidden', isPlaying);
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('hidden', !isPlaying);
+            toggleBtn.setAttribute('aria-label', isPlaying ? 'Pause attack replay' : 'Play attack replay');
+            toggleBtn.textContent = isPlaying ? 'Pause' : 'Play';
+        }
+    }
+
+    function playAtTwoX() {
+        video.muted = true;
+        video.loop = true;
+        enforcePlaybackSpeed();
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+            playPromise
+                .then(() => {
+                    enforcePlaybackSpeed();
+                    setPlayingUI(true);
+                })
+                .catch(() => {
+                    setPlayingUI(false);
+                });
+        } else {
+            setPlayingUI(!video.paused);
+        }
+    }
+
+    function selectVillage(tab, autoPlay) {
+        const nextSrc = tab.getAttribute('data-video-src');
+        const nextLabel = tab.getAttribute('data-village-label') || 'Home Village';
+
+        tabs.forEach((btn) => {
+            const active = btn === tab;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+
+        if (modeLabel) modeLabel.textContent = nextLabel;
+        if (overlayVillageLabel) overlayVillageLabel.textContent = nextLabel;
+
+        const currentSrc = video.getAttribute('src');
+        if (nextSrc && currentSrc !== nextSrc) {
+            video.pause();
+            video.setAttribute('src', nextSrc);
+            video.load();
+        }
+
+        enforcePlaybackSpeed();
+        if (autoPlay) {
+            playAtTwoX();
+        }
+    }
+
+    enforcePlaybackSpeed();
+    setPlayingUI(false);
+
+    ['loadedmetadata', 'canplay', 'playing', 'ratechange'].forEach((evt) => {
+        video.addEventListener(evt, () => {
+            enforcePlaybackSpeed();
+            if (evt === 'playing') setPlayingUI(true);
+        });
+    });
+
+    video.addEventListener('pause', () => {
+        setPlayingUI(false);
+    });
+
+    playBtn.addEventListener('click', () => {
+        sfx.tick(720, 0.04);
+        playAtTwoX();
+    });
+
+    overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) {
+            sfx.tick(720, 0.04);
+            playAtTwoX();
+        }
+    });
+
+    if (toggleBtn) {
+        toggleBtn.addEventListener('click', () => {
+            sfx.tick(560, 0.03);
+            if (video.paused) {
+                playAtTwoX();
+            } else {
+                video.pause();
+            }
+        });
+    }
+
+    video.addEventListener('click', () => {
+        if (video.paused) {
+            playAtTwoX();
+        } else {
+            video.pause();
+        }
+    });
+
+    tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+            sfx.tick(680, 0.04);
+            selectVillage(tab, true);
+        });
+    });
+}
+
+/* -------------------------------------------------------------
+ * 20. FLEXIBLE EMULATOR & BACKEND SELECTOR SHOWCASE
+ * ------------------------------------------------------------- */
+function initEmulatorFlexibilityShowcase() {
+    const trigger = document.getElementById('emu-backend-trigger');
+    const triggerText = document.getElementById('emu-backend-selected-text');
+    const menu = document.getElementById('emu-backend-menu');
+    const options = document.querySelectorAll('.emu-flex-option');
+    const statusEl = document.getElementById('emu-backend-status');
+    const win32Panel = document.getElementById('emu-panel-win32');
+    const adbPanel = document.getElementById('emu-panel-adb');
+    const win32Hint = document.getElementById('emu-win32-hint');
+    const surfaceRow = document.getElementById('emu-surface-row');
+    const windowRows = document.querySelectorAll('.emu-flex-window-row');
+    const actionBtns = document.querySelectorAll('[data-emu-action]');
+    const presetPills = document.querySelectorAll('.emu-flex-preset-pill');
+    const adbInput = document.getElementById('emu-adb-endpoint');
+    const adbConnectBtn = document.getElementById('emu-adb-connect-btn');
+    const adbScanBtn = document.getElementById('emu-adb-scan-btn');
+
+    if (!trigger || !menu || options.length === 0) return;
+
+    let currentBackend = 'gpg';
+
+    function closeMenu() {
+        menu.classList.add('hidden');
+        trigger.classList.remove('is-open');
+        trigger.setAttribute('aria-expanded', 'false');
+    }
+
+    function openMenu() {
+        menu.classList.remove('hidden');
+        trigger.classList.add('is-open');
+        trigger.setAttribute('aria-expanded', 'true');
+    }
+
+    function applyBackend(backend, label) {
+        currentBackend = backend || 'gpg';
+        if (triggerText && label) {
+            triggerText.textContent = label;
+        }
+        options.forEach((opt) => {
+            const active = opt.getAttribute('data-backend') === currentBackend;
+            opt.classList.toggle('is-active', active);
+            opt.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+
+        const isAdb = currentBackend === 'adb';
+        const isWin32Custom = currentBackend === 'win32';
+        if (win32Panel) win32Panel.classList.toggle('hidden', isAdb);
+        if (adbPanel) adbPanel.classList.toggle('hidden', !isAdb);
+        if (surfaceRow) surfaceRow.classList.toggle('hidden', !isWin32Custom);
+
+        if (isAdb) {
+            const ep = adbInput ? adbInput.value.trim() || '127.0.0.1:5555' : '127.0.0.1:5555';
+            if (statusEl) statusEl.textContent = `ADB mode selected — ready to attach to ${ep}.`;
+        } else if (isWin32Custom) {
+            if (statusEl) statusEl.textContent = 'Custom Win32 mode — pick any emulator window & render surface below.';
+            if (win32Hint) {
+                win32Hint.textContent = 'Select any third-party emulator window below and choose its target surface (Auto or Top-level client area).';
+            }
+        } else {
+            if (statusEl) statusEl.textContent = 'Using Google Play Games auto-detect.';
+            if (win32Hint) {
+                win32Hint.textContent = 'RaidR auto-detects the Google Play Games Clash of Clans window by default. If it attaches to the wrong window, select the game window below and click "Use selected".';
+            }
+        }
+    }
+
+    trigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        sfx.tick(680, 0.03);
+        if (menu.classList.contains('hidden')) {
+            openMenu();
+        } else {
+            closeMenu();
+        }
+    });
+
+    options.forEach((opt) => {
+        opt.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const backend = opt.getAttribute('data-backend');
+            const label = opt.getAttribute('data-label') || opt.textContent.trim();
+            applyBackend(backend, label);
+            closeMenu();
+            sfx.tick(740, 0.04);
+        });
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!trigger.contains(e.target) && !menu.contains(e.target)) {
+            closeMenu();
+        }
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            closeMenu();
+        }
+    });
+
+    windowRows.forEach((row) => {
+        row.addEventListener('click', () => {
+            windowRows.forEach((r) => r.classList.remove('is-selected'));
+            row.classList.add('is-selected');
+            sfx.tick(620, 0.03);
+        });
+    });
+
+    actionBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const action = btn.getAttribute('data-emu-action');
+            const selectedRow = document.querySelector('.emu-flex-window-row.is-selected');
+            const winName = selectedRow ? selectedRow.getAttribute('data-window') : 'Clash of Clans';
+            sfx.tick(700, 0.04);
+            if (!statusEl) return;
+            if (action === 'refresh') {
+                statusEl.textContent = `Scanned active desktop windows (${windowRows.length} entries refreshed).`;
+            } else if (action === 'test') {
+                statusEl.textContent = `Surface check passed on "${winName}" (16:9 render ready).`;
+            } else if (action === 'use') {
+                statusEl.textContent = `Pinned target window: "${winName}".`;
+            } else if (action === 'auto') {
+                statusEl.textContent = 'Using Google Play Games auto-detect.';
+            }
+        });
+    });
+
+    presetPills.forEach((pill) => {
+        pill.addEventListener('click', () => {
+            presetPills.forEach((p) => p.classList.remove('is-active'));
+            pill.classList.add('is-active');
+            const port = pill.getAttribute('data-port') || '127.0.0.1:5555';
+            const emuName = pill.getAttribute('data-emu-name') || 'Android Emulator';
+            if (adbInput) adbInput.value = port;
+            if (statusEl) statusEl.textContent = `${emuName} preset applied (${port}) — click Connect to verify.`;
+            sfx.tick(680, 0.03);
+        });
+    });
+
+    if (adbConnectBtn) {
+        adbConnectBtn.addEventListener('click', () => {
+            const ep = adbInput ? adbInput.value.trim() || '127.0.0.1:5555' : '127.0.0.1:5555';
+            if (statusEl) statusEl.textContent = `Connected via ADB to ${ep} (1920x1080 surface ready).`;
+            sfx.tick(760, 0.05);
+        });
+    }
+
+    if (adbScanBtn) {
+        adbScanBtn.addEventListener('click', () => {
+            if (statusEl) statusEl.textContent = 'Scanned localhost ADB ports (5555, 62001, 21503, 16384) — emulator detected on 127.0.0.1:5555.';
+            sfx.tick(700, 0.04);
+        });
+    }
 }
