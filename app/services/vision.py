@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 from typing import Any, Dict, Optional, Tuple, List, Sequence
 from app.config import ASPECT_BASELINE, ASPECT_16_10, ASPECT_16_9, Config, resolve_aspect_key
+from app.services.attack_tracer import get_attack_tracer
 from app.utils.common import ensure_dir, get_resource_path, get_template_path
 from app.utils.logger import setup_logger
 
@@ -268,6 +269,9 @@ Returns (center_x, center_y) or (None, None).
                     return (None, None)
                 center_x = offset_x + max_loc[0] + t_w // 2
                 center_y = offset_y + max_loc[1] + t_h // 2
+                tracer = get_attack_tracer()
+                if tracer.active:
+                    tracer.record_match(Path(str(template_name)).name, offset_x + max_loc[0], offset_y + max_loc[1], t_w, t_h, float(max_val), screen_img.shape[:2], kind='match')
                 return (center_x, center_y)
             except Exception:
                 e = None
@@ -315,6 +319,9 @@ Returns (None, None, confidence) if not found above threshold.
                     return (None, None, float(max_val))
                 center_x = offset_x + max_loc[0] + t_w // 2
                 center_y = offset_y + max_loc[1] + t_h // 2
+                tracer = get_attack_tracer()
+                if tracer.active:
+                    tracer.record_match(Path(str(template_name)).name, offset_x + max_loc[0], offset_y + max_loc[1], t_w, t_h, float(max_val), screen_img.shape[:2], kind='match')
                 return (center_x, center_y, float(max_val))
             except Exception:
                 e = None
@@ -719,6 +726,11 @@ Best ``cv2.matchTemplate`` match: ``(left, top, t_w, t_h, score)``.
                     x0 = max(0, max_loc[0] - pad_x)
                     x1 = min(work.shape[1], max_loc[0] + t_w + pad_x)
                     work[y0:y1, x0:x1] = 0
+                tracer = get_attack_tracer()
+                if tracer.active and matches:
+                    tpl_lbl = Path(str(template_name)).name
+                    for left, top, tw, th, sc in matches[:6]:
+                        tracer.record_match(tpl_lbl, left, top, tw, th, sc, screen_img.shape[:2], kind='match')
                 return matches
             except Exception:
                 e = None
@@ -1793,6 +1805,9 @@ Default ``roi_upscale`` is :data:`HUD_TOP_RIGHT_NUMBERS_ROI_UPSCALE` (BGR enlarg
             (h_s, w_s) = screen_img.shape[:2]
             roi = VisionService.numbers_hud_roi_top_right(w_s, h_s, panel_open = panel_open)
             res = VisionService.extract_grouped_numbers_in_region(screen_img, roi, min_confidence = min_confidence, white_text = white_text, tesseract_config = tesseract_config, y_tolerance_px = y_tolerance_px, cc_filter_blobs = cc_filter_blobs, cc_min_area = cc_min_area, cc_max_area = cc_max_area, preprocess = preprocess, save_preprocess_png = save_preprocess_png, roi_upscale = roi_upscale, ocr_debug_box_path = ocr_debug_box_path, ocr_debug_boxes_png_path = ocr_debug_boxes_png_path, psm10_glyph_confidence = psm10_glyph_confidence, hud_debug_char_clusters_out = hud_debug_char_clusters_out, allow_hud_ocr_debug = allow_hud_ocr_debug)
+            tracer = get_attack_tracer()
+            if tracer.active and res:
+                tracer.record_match(f'HUD OCR ({len(res)})', roi[0], roi[1], roi[2], roi[3], 1.0, screen_img.shape[:2], kind='ocr')
             if not res:
                 try:
                     from app.services.loot_ocr import LootOCR

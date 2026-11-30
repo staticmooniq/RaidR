@@ -2,8 +2,44 @@
 from __future__ import annotations
 from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QPropertyAnimation, QEasingCurve, Property
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QLinearGradient
-from PySide6.QtWidgets import QCheckBox, QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QSlider, QWidget
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFrame, QLabel, QListView, QPushButton,
+    QStyledItemDelegate, QVBoxLayout, QHBoxLayout, QSlider, QWidget
+)
 from app.ui.qt.theme import SPACING, TOKENS
+
+
+def _configure_combobox_popup_window(combo: QComboBox) -> None:
+    view = combo.view()
+    popup = view.window() if view is not None else None
+    if popup is not None:
+        popup.setWindowFlags(
+            popup.windowFlags()
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+
+def fix_combobox_popup(combo: QComboBox) -> QComboBox:
+    """Ensure QComboBox popups use a frameless translucent list view without black corner artifacts."""
+    if not isinstance(combo.view(), QListView):
+        combo.setView(QListView(combo))
+    combo.setItemDelegate(QStyledItemDelegate(combo))
+    _configure_combobox_popup_window(combo)
+    return combo
+
+
+class ThemedComboBox(QComboBox):
+    """QComboBox with clean list-style dropdown popup and translucent rounded corners."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        fix_combobox_popup(self)
+
+    def showPopup(self):
+        _configure_combobox_popup_window(self)
+        super().showPopup()
 
 
 class Card(QFrame):
@@ -180,6 +216,19 @@ def primary_button(text, *, parent=None):   return _btn(text, 'primary', parent)
 def danger_button(text, *, parent=None):    return _btn(text, 'danger', parent)
 def neutral_button(text, *, parent=None):   return _btn(text, 'neutral', parent)
 def chip_button(text, *, parent=None):      return _btn(text, 'chip', parent)
+
+
+def format_loot_amount(value: int) -> str:
+    amount = int(value)
+    if amount >= 1000000:
+        return f'{amount / 1000000:.1f}M'
+    if amount >= 10000:
+        return f'{amount / 1000:.0f}k'
+    return str(amount)
+
+
+def format_loot_triplet(gold: int, elixir: int, dark: int) -> str:
+    return f'{format_loot_amount(gold)} / {format_loot_amount(elixir)} / {format_loot_amount(dark)}'
 
 
 def segment_button(text, *, parent=None, under_development=False):

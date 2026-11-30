@@ -24,6 +24,12 @@ _DIAMOND_EDGES = (('left', 'top'), ('top', 'right'))
 # don't fire back-to-back with the deploy taps.
 _HERO_ABILITY_DELAY_MIN = 5
 _HERO_ABILITY_DELAY_MAX = 8
+_INITIAL_REDEPLOY_GAP_SECONDS = 2.5
+_ADDITIONAL_REDEPLOY_DELAY_SECONDS = 30.0
+_REDEPLOY_MAX_WAVES = 4
+_REDEPLOY_WAVE_TAPS = 14
+_REDEPLOY_SPELL_MAX_WAVES = 5
+_REDEPLOY_SPELL_WAVE_TAPS = 1
 _DEPLOY_ZONES_FILE = Path(__file__).parent.parent.parent / 'deploy_zones.json'
 _DEPLOY_ZONES_CACHE = None
 
@@ -48,14 +54,12 @@ if the file doesn't exist — in which case the original drag deploy runs instea
 class AttackStrategy:
     '''Base class for attack strategies.'''
     
-    def __init__(self, input_service, vision_service, config, stop_event = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, rage_spell = False):
+    def __init__(self, input_service, vision_service, config, stop_event = None, earthquake_method = EARTHQUAKE_METHOD_CURVE):
         self.input = input_service
         self.vision = vision_service
         self.config = config
         self.stop_event = stop_event
         self.earthquake_method = earthquake_method
-        self.rage_spell = rage_spell
-        self._spell_template = 'rage.png' if rage_spell else 'earthquake.png'
         self.event_handler = None
         self.CORNER_ORDER = [
             'left',
@@ -64,6 +68,162 @@ class AttackStrategy:
             'bottom']
         self._deployed_heroes = set()
         self._siege_deployed = False
+        self._pending_hero_abilities = []
+        self._initial_deploy_done_at = None
+        self._delayed_recheck_done = False
+        self._initial_redeploy_gap = _INITIAL_REDEPLOY_GAP_SECONDS
+        self._additional_recheck_delay = _ADDITIONAL_REDEPLOY_DELAY_SECONDS
+        self._in_ability_wait = False
+        self.unit_tracker = None
+        self._used_spell_tracker_ids = set()
+        self._dropped_spell_points = []
+
+    def _ensure_spell_tracking_state(self):
+        if not hasattr(self, '_used_spell_tracker_ids') or self._used_spell_tracker_ids is None:
+            self._used_spell_tracker_ids = set()
+        if not hasattr(self, '_dropped_spell_points') or self._dropped_spell_points is None:
+            self._dropped_spell_points = []
+        if not hasattr(self, '_deployed_troop_points') or self._deployed_troop_points is None:
+            self._deployed_troop_points = []
+
+    def _notify_tracker_drop(self, x: int, y: int, kind: str = 'troop', label: str = '') -> None:
+        self._ensure_spell_tracking_state()
+        if kind in ('troop', 'hero', 'siege'):
+            self._deployed_troop_points.append((int(x), int(y)))
+
+    def _unit_label_for_template(self, template_name: str, fallback: str = '') -> str:
+        """Resolve human-readable unit name from strategy config or template filename."""
+        if template_name and hasattr(self, 'strategy_data') and isinstance(self.strategy_data, dict):
+            for t_conf in self.strategy_data.get('troops', []):
+                if str(t_conf.get('template', '')) == str(template_name):
+                    nm = str(t_conf.get('name', '') or '').strip()
+                    if nm and nm.lower() not in ('custom troop', 'troop'):
+                        return nm
+        return str(fallback or template_name or '')
+
+    @staticmethod
+    def _min_spell_separation_px(frame) -> int:
+        fw = int(frame.shape[1]) if (frame is not None and getattr(frame, 'ndim', 0) >= 2) else 1280
+        return max(115, int(round(fw * 0.14)))
+
+    def _record_spell_drop(self, pt: Tuple[int, int], tracker_id: Optional[int] = None) -> None:
+        self._ensure_spell_tracking_state()
+        self._dropped_spell_points.append((int(pt[0]), int(pt[1])))
+
+    def _pick_separated_core_point(self, frame, min_sep: float) -> Optional[Tuple[int, int]]:
+        self._ensure_spell_tracking_state()
+        (fh, fw) = frame.shape[:2]
+        min_x = max(20, int(fw * 0.04))
+        max_x = max(min_x, int(fw * 0.96) - 1)
+        min_y = max(40, int(fh * 0.08))
+        max_y = max(min_y, int(fh * 0.72))
+        for _ in range(32):
+            cx = max(min_x, min(max_x, int(round(fw * random.uniform(0.28, 0.72)))))
+            cy = max(min_y, min(max_y, int(round(fh * random.uniform(0.22, 0.52)))))
+            if all(math.hypot(cx - ex, cy - ey) >= min_sep for ex, ey in self._dropped_spell_points):
+                return (cx, cy)
+        return None
+
+    def _build_spell_points_for_style(self, frame, style: str) -> List[Tuple[int, int]]:
+        """
+        Build candidate spell deployment points for the chosen deployment style:
+          - 'lead_inward': parallel to recent troop deployment line, shifted inward towards center so troops walk onto spells.
+          - 'core_curve': wide arc/curve across base core.
+          - 'deep_core': bullseye Town Hall / dead center.
+          - 'inner_flank_wave': wide frontline arc ahead of the primary attack flank.
+          - 'diamond_perimeter': 4 inner perimeter quadrants for split/multi-angle push.
+          - 'custom_deployment': user drawn paths/points.
+        """
+        (fh, fw) = frame.shape[:2]
+        center_x = int(fw * 0.50)
+        center_y = int(fh * 0.40)
+        min_sep = float(self._min_spell_separation_px(frame))
+
+        if style == 'custom_deployment' and hasattr(self, 'strategy_data') and isinstance(self.strategy_data, dict):
+            custom_sets = self.strategy_data.get('custom_deployments', [])
+            valid_sets = [s for s in custom_sets if (s.get('points') or s.get('lines'))]
+            if valid_sets:
+                return self._resolve_custom_deployment_points(frame, random.choice(valid_sets))
+
+        if style == 'lead_inward':
+            recent_troops = list(getattr(self, '_deployed_troop_points', []))
+            if recent_troops:
+                sample_pool = recent_troops[-35:]
+                candidates = []
+                for tx, ty in sample_pool:
+                    dx = center_x - tx
+                    dy = center_y - ty
+                    dist = math.hypot(dx, dy)
+                    if dist > 30:
+                        alpha = random.uniform(0.30, 0.40)
+                        sx = int(round(tx + alpha * dx))
+                        sy = int(round(ty + alpha * dy))
+                        candidates.append((sx, sy))
+
+                if candidates:
+                    valid = [
+                        self._clamp_playable_point(cx, cy, fw, fh, x_pad=0.06, y_min=0.10, y_max=0.70)
+                        for cx, cy in candidates
+                    ]
+                    chosen_line = []
+                    for pt in valid:
+                        if all(math.hypot(pt[0] - ex, pt[1] - ey) >= (min_sep * 0.70) for ex, ey in chosen_line):
+                            chosen_line.append(pt)
+                    if chosen_line:
+                        return chosen_line
+
+        if style == 'inner_flank_wave':
+            recent_troops = list(getattr(self, '_deployed_troop_points', []))
+            if recent_troops:
+                avg_x = sum(p[0] for p in recent_troops) / len(recent_troops)
+                avg_y = sum(p[1] for p in recent_troops) / len(recent_troops)
+                flank_angle = math.atan2(avg_y - center_y, avg_x - center_x)
+            else:
+                flank_angle = random.choice([0.785, 2.356, -0.785, -2.356])
+
+            radius = fw * 0.26
+            flank_pts = []
+            for t in (-0.45, -0.22, 0.0, 0.22, 0.45):
+                ang = flank_angle + t
+                ax = int(round(center_x + radius * math.cos(ang)))
+                ay = int(round(center_y + radius * 0.70 * math.sin(ang)))
+                flank_pts.append(self._clamp_playable_point(ax, ay, fw, fh, x_pad=0.06, y_min=0.10, y_max=0.70))
+            return flank_pts
+
+        if style == 'deep_core':
+            core_pts = []
+            for _ in range(12):
+                rx = center_x + random.randint(-int(fw * 0.06), int(fw * 0.06))
+                ry = center_y + random.randint(-int(fh * 0.05), int(fh * 0.05))
+                core_pts.append(self._clamp_playable_point(rx, ry, fw, fh, x_pad=0.06, y_min=0.12, y_max=0.68))
+            return core_pts
+
+        if style == 'diamond_perimeter':
+            quads = [
+                (center_x, int(fh * 0.24)),
+                (int(fw * 0.32), center_y),
+                (int(fw * 0.68), center_y),
+                (center_x, int(fh * 0.56)),
+            ]
+            ring_pts = []
+            for qx, qy in quads:
+                for _ in range(3):
+                    rx = qx + random.randint(-25, 25)
+                    ry = qy + random.randint(-20, 20)
+                    ring_pts.append(self._clamp_playable_point(rx, ry, fw, fh, x_pad=0.06, y_min=0.10, y_max=0.70))
+            random.shuffle(ring_pts)
+            return ring_pts
+
+        # Default 'core_curve': standard base core spread
+        offset = int(self.config.get_scaled('earthquake', 400))
+        ltr = self._earthquake_anchor_triplet(self._scaled_deployment_data(), offset)
+        raw_curve = self._earthquake_curve_points_with_jitter(ltr)
+        fixed_points = [
+            self._clamp_playable_point(cx, cy, fw, fh, x_pad=0.04, y_min=0.08, y_max=0.73)
+            for cx, cy in raw_curve
+        ]
+        random.shuffle(fixed_points)
+        return fixed_points
 
     
     def execute(self, frame, stop_event = None):
@@ -157,21 +317,28 @@ class AttackStrategy:
         if not hasattr(self, '_deployed_heroes') or self._deployed_heroes is None:
             self._deployed_heroes = set()
         self._siege_deployed = False
-        roi = self.vision.bottom_half_region(frame)
+        self._pending_hero_abilities = []
+        roi = self._deploy_bar_region(frame)
+        siege_name = 'loglauncher.png'
         (ix, iy) = self.vision.find_template(frame, 'loglauncher.png', threshold = 0.7, region = roi)
         if not ix:
+            siege_name = 'siegebarracks.png'
             (ix, iy) = self.vision.find_template(frame, 'siegebarracks.png', threshold = 0.7, region = roi)
         if ix and not self._is_card_greyed_out(frame, ix, iy):
             deploy_point = self._get_hero_deploy_point(frame)
-            self.input.click(ix, iy, pause = 0.2, rand = False)
-            self.input.click(deploy_point[0], deploy_point[1], pause = 0.15, rand = False)
-            self.input.click(deploy_point[0], deploy_point[1], pause = 0.2, rand = False)
+            self.input.click(ix, iy, pause = 0.16, rand = False)
+            self.input.click(deploy_point[0], deploy_point[1], pause = 0.16, rand = False)
+            self._notify_tracker_drop(deploy_point[0], deploy_point[1], kind='troop', label=siege_name)
             self._siege_deployed = True
+            fresh_scr = self.input.window_service.screenshot()
+            if fresh_scr is not None:
+                frame = fresh_scr
+                roi = self._deploy_bar_region(frame)
         for hero in heroes:
             fresh, interrupted = self._reward_checkpoint()
             if fresh is not None:
                 frame = fresh
-                roi = self.vision.bottom_half_region(frame)
+                roi = self._deploy_bar_region(frame)
             if interrupted:
                 self._pending_hero_abilities = self._relocate_abilities(self._pending_hero_abilities, frame)
             (bx, by) = self.vision.find_template(frame, f'''{hero}.png''', threshold = 0.7, region = roi)
@@ -182,9 +349,9 @@ class AttackStrategy:
             if self._is_card_greyed_out(frame, bx, by):
                 continue
             deploy_point = self._get_hero_deploy_point(frame)
-            self.input.click(bx, by, pause = 0.2, rand = False)
-            self.input.click(deploy_point[0], deploy_point[1], pause = 0.15, rand = False)
-            self.input.click(deploy_point[0], deploy_point[1], pause = 0.15, rand = False)
+            self.input.click(bx, by, pause = 0.16, rand = False)
+            self.input.click(deploy_point[0], deploy_point[1], pause = 0.16, rand = False)
+            self._notify_tracker_drop(deploy_point[0], deploy_point[1], kind='hero', label=hero)
             self._deployed_heroes.add(hero)
 
             # Determine ability trigger timing based on hero strategy configuration
@@ -193,16 +360,16 @@ class AttackStrategy:
                 live = self.input.window_service.screenshot() if self.event_handler else frame
                 radius = max(8, round(frame.shape[0]*.025))
                 tile = None
-                if live is not None and bx >= radius and by >= radius:
+                if live is not None and isinstance(getattr(live, 'shape', None), tuple) and bx >= radius and by >= radius:
                     tile = live[by-radius:by+radius, bx-radius:bx+radius].copy()
                 ability_ready_at = time.time() + delay
                 self._pending_hero_abilities.append((hero, bx, by, tile, ability_ready_at))
 
             # Refresh frame for next hero scan to prevent using displaced coordinates
             fresh_scr = self.input.window_service.screenshot()
-            if fresh_scr is not None:
+            if fresh_scr is not None and isinstance(getattr(fresh_scr, 'shape', None), tuple):
                 frame = fresh_scr
-                roi = self.vision.bottom_half_region(frame)
+                roi = self._deploy_bar_region(frame)
 
     def trigger_pending_abilities(self, stop_event=None):
         """Wait for and click scheduled hero abilities as their countdown expires."""
@@ -212,50 +379,65 @@ class AttackStrategy:
 
         # Sort so the earliest scheduled ability triggers first
         self._pending_hero_abilities.sort(key=lambda item: item[4])
+        self._in_ability_wait = True
+        try:
+            while self._pending_hero_abilities:
+                if ev and ev.is_set():
+                    return
+                fresh, interrupted = self._reward_checkpoint()
+                if interrupted:
+                    self._pending_hero_abilities = self._relocate_abilities(self._pending_hero_abilities, fresh)
+                if not self._pending_hero_abilities:
+                    break
 
-        while self._pending_hero_abilities:
-            if ev and ev.is_set():
-                return
-            fresh, interrupted = self._reward_checkpoint()
-            if interrupted:
-                self._pending_hero_abilities = self._relocate_abilities(self._pending_hero_abilities, fresh)
-            if not self._pending_hero_abilities:
-                break
-
-            hero_name, hx, hy, _, ability_ready_at = self._pending_hero_abilities.pop(0)
-            wait_s = ability_ready_at - time.time()
-            while wait_s > 0:
-                chunk = min(wait_s, 0.5)
-                if ev:
-                    if ev.wait(chunk):
+                hero_name, hx, hy, _, ability_ready_at = self._pending_hero_abilities.pop(0)
+                wait_s = ability_ready_at - time.time()
+                next_live_check = time.monotonic() + 1.5
+                check_elapsed = 0.0
+                already_used_or_ko = False
+                while wait_s > 0:
+                    chunk = min(wait_s, 0.5)
+                    if self._wait_step(ev, chunk):
                         return
-                else:
-                    time.sleep(chunk)
-                wait_s -= chunk
+                    wait_s -= chunk
+                    check_elapsed += chunk
 
-                # Early check if battle ended while waiting
-                if wait_s > 1.5:
-                    cur_f = self.input.window_service.screenshot()
-                    if cur_f is not None:
-                        roi = self.vision.bottom_half_region(cur_f)
-                        (ox, oy) = self.vision.find_template(cur_f, 'okay.png', region=roi)
-                        if ox:
-                            logger.info("Battle completed before hero '%s' ability countdown — exiting", hero_name)
-                            self._pending_hero_abilities.clear()
-                            return
+                    if self.maybe_run_delayed_recheck(ev):
+                        if self._pending_hero_abilities:
+                            self._pending_hero_abilities.sort(key=lambda item: item[4])
 
-            # If hero is already greyed out (ability auto-activated or hero knocked out), do not spam click
-            chk_frame = self.input.window_service.screenshot()
-            if chk_frame is not None and self._is_card_greyed_out(chk_frame, hx, hy):
-                logger.info("Hero '%s' at (%d, %d) is already greyed out (ability triggered or knocked out) — skipping", hero_name, hx, hy)
-                continue
+                    # Early check if battle ended or this hero was already knocked out/activated while waiting
+                    if wait_s > 1.5 and (check_elapsed >= 1.5 or time.monotonic() >= next_live_check):
+                        check_elapsed = 0.0
+                        next_live_check = time.monotonic() + 1.5
+                        cur_f = self.input.window_service.screenshot()
+                        if cur_f is not None:
+                            roi = self._deploy_bar_region(cur_f)
+                            (ox, oy) = self.vision.find_template(cur_f, 'okay.png', region=roi)
+                            (rx, ry) = self.vision.find_template(cur_f, 'returnhome.png', region=roi)
+                            if self._is_valid_coord_pair((ox, oy)) or self._is_valid_coord_pair((rx, ry)):
+                                logger.info("Battle completed before hero '%s' ability countdown — exiting", hero_name)
+                                self._pending_hero_abilities.clear()
+                                return
+                            if self._is_card_greyed_out(cur_f, hx, hy):
+                                logger.info("Hero '%s' at (%d, %d) is already greyed out during countdown — skipping", hero_name, hx, hy)
+                                already_used_or_ko = True
+                                break
 
-            self.input.click(hx, hy, pause = 0.2, rand = False)
-            logger.info("Hero '%s' ability clicked at (%d, %d)", hero_name, hx, hy)
-            if ev:
-                ev.wait(random.uniform(0.1, 0.2))
-            else:
-                time.sleep(random.uniform(0.1, 0.2))
+                if already_used_or_ko:
+                    continue
+
+                # If hero is already greyed out (ability auto-activated or hero knocked out), do not spam click
+                chk_frame = self.input.window_service.screenshot()
+                if chk_frame is not None and self._is_card_greyed_out(chk_frame, hx, hy):
+                    logger.info("Hero '%s' at (%d, %d) is already greyed out (ability triggered or knocked out) — skipping", hero_name, hx, hy)
+                    continue
+
+                self.input.click(hx, hy, pause = 0.2, rand = False)
+                logger.info("Hero '%s' ability clicked at (%d, %d)", hero_name, hx, hy)
+                self._wait_step(ev, random.uniform(0.1, 0.2))
+        finally:
+            self._in_ability_wait = False
 
     def _relocate_abilities(self, heroes, frame):
         """Match cached live portraits only when an event actually moved slots."""
@@ -293,7 +475,19 @@ class AttackStrategy:
         cy = max(0, min(float(fh - 1), float(py)))
         return (int(round(cx)), int(round(cy)))
 
-    
+    @staticmethod
+    def _clamp_playable_point(px, py, fw, fh, *, x_pad=0.05, y_min=0.06, y_max=0.73):
+        '''Clamp deploy coordinates strictly onto green playable area above the HUD deploy bar.'''
+        if fw <= 0 or fh <= 0:
+            return (int(round(px)), int(round(py)))
+        min_x = max(0, int(round(fw * x_pad)))
+        max_x = max(min_x, int(round(fw * (1.0 - x_pad))) - 1)
+        min_y = max(0, int(round(fh * y_min)))
+        max_y = max(min_y, int(round(fh * y_max)))
+        cx = max(min_x, min(max_x, int(round(px))))
+        cy = max(min_y, min(max_y, int(round(py))))
+        return (cx, cy)
+
     def _get_hero_deploy_point(self, frame = None):
         c_name = random.choice([
             'top',
@@ -307,12 +501,12 @@ class AttackStrategy:
                 'left',
                 'right'])
             (c2x, c2y) = self._hero_corner_xy(corner)
-        t = random.uniform(0, 1)
+        t = random.uniform(0.18, 0.85)
         xf = c1x + (c2x - c1x) * t
         yf = c1y + (c2y - c1y) * t
-        if frame is not None and getattr(frame, 'size', 0):  # [recovered: decompiler dropped the `not`]
+        if frame is not None and getattr(frame, 'size', 0):
             (fh, fw) = frame.shape[:2]
-            return self._quantize_deploy_to_frame(xf, yf, fw, fh)
+            return self._clamp_playable_point(xf, yf, fw, fh, x_pad=0.06, y_min=0.07, y_max=0.72)
         return (int(round(xf)), int(round(yf)))
 
     
@@ -477,16 +671,20 @@ If L,T,R are collinear, uses a quadratic Bezier with control point chosen so t=0
         (x1, y1) = self._point(c1)
         (x2, y2) = self._point(c2)
         edge_len = math.hypot(x2 - x1, y2 - y1)
-        if edge_len <= 2 * _EDRAG_CORNER_MARGIN:
+        margin = float(self.config.scale_scalar(_EDRAG_CORNER_MARGIN))
+        if edge_len <= 2 * margin:
             t = 0.5
         else:
-            t_min = _EDRAG_CORNER_MARGIN / edge_len
+            t_min = margin / edge_len
             t_max = 1 - t_min
             t = random.uniform(t_min, t_max)
         xf = x1 + (x2 - x1) * t
         yf = y1 + (y2 - y1) * t
         (fh, fw) = frame.shape[:2]
-        return self._quantize_deploy_to_frame(xf, yf, fw, fh)
+        px, py = self._clamp_playable_point(xf, yf, fw, fh, x_pad=0.05, y_min=0.095, y_max=0.72)
+        if int(fw * 0.37) <= px <= int(fw * 0.63) and py < int(fh * 0.115):
+            py = int(fh * 0.115)
+        return (px, py)
 
     def _random_four_edge_point(self, frame):
         """Random point distributed evenly across all four edges of the base perimeter."""
@@ -587,20 +785,19 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
         i = None
 
     
-    def _deploy_diamond_perimeter_troop(self, frame, template_name, stop_event = None, *, count = _EDRAG_COUNT, delay = _EDRAG_DELAY):
+    def _deploy_diamond_perimeter_troop(self, frame, template_name, stop_event = None, *, count = _EDRAG_COUNT, delay = _EDRAG_DELAY, threshold = 0.72):
         '''Select troop in the bottom bar and click ``count`` points on the diamond perimeter.'''
         ev = stop_event or self.stop_event
         frame, _ = self._reward_checkpoint(frame)
-        roi = self.vision.bottom_half_region(frame)
-        (tx, ty) = self.vision.find_template(frame, template_name, region = roi)
+        roi = self._deploy_bar_region(frame)
+        (tx, ty) = self.vision.find_template(frame, template_name, threshold = threshold, region = roi)
         if tx is None or self._is_card_greyed_out(frame, tx, ty):
             return False
-        self.input.click(tx, ty, pause = 0.3, rand = False)
-        if ev and ev.wait(0.2):
+        self.input.click(tx, ty, pause = 0.25, rand = False)
+        if ev and ev.wait(0.15):
             return True
         for _ in range(count):
             if ev and ev.is_set():
-                range(count)
                 return True
             fresh, handled = self._reward_checkpoint(selected=template_name)
             if handled and fresh is None:
@@ -609,13 +806,14 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
                 frame = fresh
             (px, py) = self._random_diamond_perimeter_point(frame)
             self.input.click(px, py, pause = delay, rand = False)
+            self._notify_tracker_drop(px, py, kind='troop', label=template_name)
         return True
 
     
     def deploy_golden_drags_if_present(self, frame, stop_event = None):
         '''Optional Super Dragon deploy after main troops, before heroes.'''
         ev = stop_event or self.stop_event
-        if self._deploy_diamond_perimeter_troop(frame, 'goldendrag.png', ev):
+        if self._deploy_diamond_perimeter_troop(frame, 'goldendrag.png', ev, threshold = 0.78):
             logger.info('Deployed golden dragons')
         return bool(ev and ev.is_set())
 
@@ -630,7 +828,7 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
         if frame is None:
             return False
         self._sync_frame_size(frame)
-        roi = self.vision.bottom_half_region(frame)
+        roi = self._deploy_bar_region(frame)
         tx, ty = self.vision.find_template(frame, template_path, region=roi, scale_template=False)
         if tx is None or self._is_card_greyed_out(frame, tx, ty):
             logger.warning('Secondary troop image did not match an active icon on the troop bar; skipping')
@@ -645,7 +843,8 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
             if fresh is not None:
                 frame = fresh
             px, py = self._random_diamond_perimeter_point(frame)
-            self.input.click(px, py, pause=0.2, rand=False)
+            self.input.click(px, py, pause=0.16, rand=False)
+            self._notify_tracker_drop(px, py, kind='troop', label=template_path)
         logger.info('Deployed %d secondary troops using the custom troop image', count)
         return True
 
@@ -653,10 +852,10 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
     def deploy_spells(self, frame):
         frame, _ = self._reward_checkpoint(frame)
         self._sync_frame_size(frame)
-        roi = self.vision.bottom_half_region(frame)
+        roi = self._deploy_bar_region(frame)
         (bx, by) = self.vision.find_template(frame, 'earthquake.png', region = roi)
         if bx and not self._is_card_greyed_out(frame, bx, by):  # [recovered: decompiler turned `if` into `while`, causing endless earthquake spam after spells ran out]
-            self.input.click(bx, by, pause = 0.2)
+            self.input.click(bx, by, pause = 0.2, rand = False)
             offset = int(self.config.get_scaled('earthquake', 400))
             ltr = self._earthquake_anchor_triplet(self._scaled_deployment_data(), offset)
             (fh, fw) = frame.shape[:2]
@@ -678,8 +877,7 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
                 fresh, handled = self._reward_checkpoint(selected='earthquake.png')
                 if handled and fresh is None:
                     break
-                jx = max(0, min(fw - 1, cx))
-                jy = max(0, min(fh - 1, cy))
+                jx, jy = self._clamp_playable_point(cx, cy, fw, fh, x_pad=0.04, y_min=0.08, y_max=0.73)
                 self.input.click_at(jx, jy, rand = False)
                 delay = random.uniform(0.1, 0.3)
                 if self.stop_event:
@@ -725,42 +923,121 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
         # this card is greyed out / depleted.
         return bool(colored_frac < 0.20 and mean_diff < 14.0)
 
-    def _find_troop_template(self, frame, template_name, is_custom=False, region=None, check_active=True):
-        """Find troop template on the deploy bar using multi-threshold fallback, rejecting greyed-out / depleted cards."""
-        if is_custom:
-            for thresh in (0.78, 0.70, 0.62):
-                tx, ty = self.vision.find_template(frame, template_name, threshold=thresh, region=region, scale_template=False)
-                if tx is not None:
-                    if check_active and self._is_card_greyed_out(frame, tx, ty):
-                        logger.debug("Troop '%s' at (%d, %d) is greyed out (x0) — ignoring", template_name, tx, ty)
-                        continue
-                    return tx, ty
-            for thresh in (0.75, 0.65):
-                tx, ty = self.vision.find_template(frame, template_name, threshold=thresh, region=region, scale_template=True)
-                if tx is not None:
-                    if check_active and self._is_card_greyed_out(frame, tx, ty):
-                        logger.debug("Troop '%s' at (%d, %d) is greyed out (x0) — ignoring", template_name, tx, ty)
-                        continue
-                    return tx, ty
-            return None, None
-        else:
-            tmpl_file = template_name if template_name.endswith('.png') else f"{template_name}.png"
+    @staticmethod
+    def _wait_step(ev, seconds: float) -> bool:
+        """Sleep for ``seconds`` honoring ``ev``; return True if stopped."""
+        delay = max(0.0, float(seconds))
+        if ev is not None:
+            return bool(ev.wait(delay))
+        time.sleep(delay)
+        return False
+
+    @staticmethod
+    def _is_valid_coord_pair(pt) -> bool:
+        """Return True when ``pt`` is a numeric (x, y) coordinate pair (safe against Mock objects)."""
+        return bool(
+            pt is not None
+            and isinstance(pt, (tuple, list))
+            and len(pt) >= 2
+            and isinstance(pt[0], (int, float))
+            and not isinstance(pt[0], bool)
+            and isinstance(pt[1], (int, float))
+            and not isinstance(pt[1], bool)
+        )
+
+    def _deploy_bar_region(self, frame):
+        """Return ROI restricted to the bottom deploy bar so mid-field units cannot cause false matches."""
+        shape = getattr(frame, 'shape', None)
+        if isinstance(shape, (tuple, list)) and len(shape) >= 2:
+            fh, fw = int(shape[0]), int(shape[1])
+            if fh >= 40 and fw >= 40:
+                y0 = int(fh * 0.70)
+                return (0, y0, fw, fh - y0)
+        return self.vision.bottom_half_region(frame)
+
+    def _is_hero_deploy_enabled(self) -> bool:
+        sdata = getattr(self, 'strategy_data', None)
+        return bool(sdata.get('deploy_heroes', True)) if isinstance(sdata, dict) else True
+
+    def _is_spell_deploy_enabled(self) -> bool:
+        sdata = getattr(self, 'strategy_data', None)
+        return bool(sdata.get('deploy_spells', True)) if isinstance(sdata, dict) else True
+
+    def _is_battle_still_live(self, frame, *, verify_battle_live: bool = False) -> bool:
+        """Verify battle is ongoing (not ended/returned home) before clicking deploy targets."""
+        if frame is None:
+            return False
+        for end_tpl in ('okay.png', 'returnhome.png', 'returnhome2.png', 'chestclaim.png'):
             try:
-                candidate = Path(str(tmpl_file))
-                if not (candidate.is_absolute() and candidate.is_file()):
-                    path = get_template_path(tmpl_file)
-                    if not path.is_file():
-                        return None, None
+                hit = self.vision.find_template(frame, end_tpl)
             except Exception:
-                return None, None
-            for thresh in (0.70, 0.63):
-                tx, ty = self.vision.find_template(frame, tmpl_file, threshold=thresh, region=region)
-                if tx is not None:
-                    if check_active and self._is_card_greyed_out(frame, tx, ty):
-                        logger.debug("Troop/spell '%s' at (%d, %d) is greyed out (x0) — ignoring", tmpl_file, tx, ty)
-                        continue
-                    return tx, ty
+                hit = None
+            if self._is_valid_coord_pair(hit):
+                return False
+        if not verify_battle_live:
+            return True
+        for live_tpl in ('endbattle.png', 'surrender.png'):
+            try:
+                hit = self.vision.find_template(frame, live_tpl)
+            except Exception:
+                hit = None
+            if self._is_valid_coord_pair(hit):
+                return True
+        return False
+
+    def _find_troop_template(self, frame, template_name, is_custom=False, region=None, check_active=True):
+        """Find active troop/spell/hero card on the deploy bar using multi-match & grey-out filtering."""
+        search_region = region if region is not None else self._deploy_bar_region(frame)
+        name_str = str(template_name)
+        custom_lookup = bool(is_custom or Path(name_str).is_absolute())
+
+        def _is_usable(cx, cy):
+            if not self._is_valid_coord_pair((cx, cy)):
+                return False
+            if check_active and self._is_card_greyed_out(frame, cx, cy):
+                logger.debug("Card '%s' at (%d, %d) is greyed out (x0) — ignoring", name_str, int(cx), int(cy))
+                return False
+            return True
+
+        if custom_lookup:
+            for thresh in (0.78, 0.70, 0.62):
+                tx, ty = self.vision.find_template(frame, name_str, threshold=thresh, region=search_region, scale_template=False)
+                if _is_usable(tx, ty):
+                    return int(tx), int(ty)
+            for thresh in (0.75, 0.65):
+                tx, ty = self.vision.find_template(frame, name_str, threshold=thresh, region=search_region, scale_template=True)
+                if _is_usable(tx, ty):
+                    return int(tx), int(ty)
             return None, None
+
+        tmpl_file = name_str if name_str.endswith('.png') else f"{name_str}.png"
+        try:
+            candidate = Path(tmpl_file)
+            if not (candidate.is_absolute() and candidate.is_file()):
+                path = get_template_path(tmpl_file)
+                if not path.is_file():
+                    return None, None
+        except Exception:
+            return None, None
+
+        centers_fn = getattr(self.vision, 'find_all_template_centers', None)
+        for thresh in (0.70, 0.63):
+            if callable(centers_fn):
+                centers = centers_fn(frame, tmpl_file, threshold=thresh, region=search_region, max_matches=6, suppress_pad_frac=0.4)
+                if isinstance(centers, (list, tuple)):
+                    active = [
+                        (int(pt[0]), int(pt[1]))
+                        for pt in centers
+                        if self._is_valid_coord_pair(pt) and _is_usable(pt[0], pt[1])
+                    ]
+                    if active:
+                        active.sort(key=lambda pt: (pt[0], pt[1]))
+                        return active[0]
+                    continue
+            tx, ty = self.vision.find_template(frame, tmpl_file, threshold=thresh, region=search_region)
+            if _is_usable(tx, ty):
+                return int(tx), int(ty)
+        return None, None
 
     def _get_candidate_troop_templates(self):
         """Collect all troop template filenames or custom images that this strategy could deploy."""
@@ -769,16 +1046,18 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
             for t_conf in self.strategy_data.get('troops', []):
                 t_tmpl = t_conf.get('template', '')
                 if t_tmpl:
-                    candidates.append((t_tmpl, t_conf.get('is_custom_image', False)))
+                    candidates.append((t_tmpl, bool(t_conf.get('is_custom_image', False))))
         if hasattr(self, 'troop_name') and self.troop_name:
             candidates.append((f"{self.troop_name}.png", False))
         if self.__class__.__name__ == 'EdragStrategy':
             candidates.append(('edrag.png', False))
         sec = getattr(self, 'secondary_template', '')
         if sec:
-            candidates.append((sec, False))
+            sec_str = str(sec)
+            sec_is_custom = bool(Path(sec_str).is_absolute() or '/' in sec_str or '\\' in sec_str)
+            candidates.append((sec_str, sec_is_custom))
         candidates.append(('goldendrag.png', False))
-        
+
         # General troop templates fallback
         for common in ('edrag.png', 'valkyrie.png', 'sneaky.png', 'superminion.png', 'babydragon.png', 'nightwitch.png'):
             candidates.append((common, False))
@@ -791,123 +1070,366 @@ slot nearest the top vertex is left empty (virtual troop at the apex).
                 deduped.append((tmpl, is_cust))
         return deduped
 
-    def recheck_and_deploy_remaining(self, stop_event=None, max_passes=2):
+    def _build_redeploy_points(self, frame, count: int) -> List[Tuple[int, int]]:
+        """Build diversified safe perimeter coordinates combining all four edges and diamond flanks."""
+        (fh, fw) = frame.shape[:2]
+        min_x = max(20, int(fw * 0.04))
+        max_x = max(min_x + 1, int(fw * 0.96))
+        min_y = max(35, int(fh * 0.05))
+        max_y = max(min_y + 1, int(fh * 0.74))
+        pts: List[Tuple[int, int]] = []
+        for i in range(max(1, int(count))):
+            if i % 3 == 2:
+                px, py = self._random_diamond_perimeter_point(frame)
+            else:
+                px, py = self._random_four_edge_point(frame)
+            cx = max(min_x, min(max_x, int(px) + random.randint(-8, 8)))
+            cy = max(min_y, min(max_y, int(py) + random.randint(-8, 8)))
+            pts.append((cx, cy))
+        random.shuffle(pts)
+        return pts
+
+    def _get_candidate_spell_templates(self):
+        """Return spell templates eligible for leftover recheck (uncapped custom spells or fallback spells)."""
+        if hasattr(self, 'strategy_data') and isinstance(self.strategy_data, dict):
+            custom_spells = self.strategy_data.get('spells')
+            if isinstance(custom_spells, list) and custom_spells:
+                uncapped = []
+                seen = set()
+                for s_conf in custom_spells:
+                    if int(s_conf.get('count', 0)) != 0:
+                        continue
+                    tmpl = s_conf.get('template', '')
+                    if tmpl and tmpl not in seen:
+                        seen.add(tmpl)
+                        uncapped.append((tmpl, bool(s_conf.get('is_custom_image', False))))
+                return uncapped
+        return [('rage.png', False), ('earthquake.png', False)]
+
+    def _build_redeploy_spell_points(self, frame, count: int) -> List[Tuple[int, int]]:
+        """Pick up to ``count`` separated spell coordinates."""
+        self._ensure_spell_tracking_state()
+        min_sep = float(self._min_spell_separation_px(frame))
+        pts: List[Tuple[int, int]] = []
+        target_n = max(1, int(count))
+
+        while len(pts) < target_n:
+            pt = self._pick_separated_core_point(frame, min_sep)
+            if pt is None:
+                break
+            self._record_spell_drop(pt)
+            pts.append(pt)
+        return pts
+
+    def _deploy_single_unit_from_bar(self, frame, card_x: int, card_y: int, *, kind: str = 'troop', label: str = '') -> None:
+        """Select a single-use unit card (hero or siege) on the deploy bar and click one safe spot."""
+        self.input.click(card_x, card_y, pause=0.16, rand=False)
+        dp = self._get_hero_deploy_point(frame)
+        self.input.click(dp[0], dp[1], pause=0.16, rand=False)
+        self._notify_tracker_drop(dp[0], dp[1], kind=kind, label=label)
+
+    def _redeploy_card_in_waves(
+        self,
+        frame,
+        tmpl: str,
+        is_cust: bool,
+        tx: int,
+        ty: int,
+        ev,
+        *,
+        kind: str,
+        pass_idx: int,
+        max_waves: int,
+        wave_taps: int,
+        tap_pause: float,
+        points_builder,
+        check_rewards: bool,
+        verify_battle_live: bool,
+        unit_label: str = '',
+    ):
+        """Deploy a remaining troop or spell stack in adaptive waves, stopping once depleted or battle ends."""
+        resolved_label = unit_label or self._unit_label_for_template(tmpl, tmpl)
+        cur_x, cur_y = tx, ty
+        for wave in range(1, max_waves + 1):
+            if ev and ev.is_set():
+                return frame, True
+            pts = list(points_builder(frame, wave_taps))
+            if not pts:
+                return frame, False
+            logger.info(
+                "Deploy bar recheck (pass %d, wave %d): remaining %s '%s' at (%d, %d) — deploying!",
+                pass_idx, wave, kind, tmpl, cur_x, cur_y,
+            )
+            self.input.click(cur_x, cur_y, pause=0.14, rand=False)
+            if self._wait_step(ev, 0.08):
+                return frame, True
+
+            for px, py in pts:
+                if ev and ev.is_set():
+                    return frame, True
+                if check_rewards and self.event_handler is not None:
+                    try:
+                        fresh_ev, handled = self._reward_checkpoint(selected=tmpl, selected_scale_template=not is_cust)
+                    except (InterruptedError, RuntimeError):
+                        return frame, True
+                    if handled and fresh_ev is None:
+                        return frame, True
+                    if fresh_ev is not None:
+                        frame = fresh_ev
+                self.input.click(px, py, pause=tap_pause, rand=False)
+                if kind == 'troop':
+                    self._notify_tracker_drop(px, py, kind='troop', label=resolved_label)
+
+            if self._wait_step(ev, 0.14):
+                return frame, True
+            fresh = self.input.window_service.screenshot()
+            if fresh is None:
+                return frame, False
+            self._sync_frame_size(fresh)
+            frame = fresh
+            if not self._is_battle_still_live(frame, verify_battle_live=verify_battle_live):
+                return frame, True
+            roi = self._deploy_bar_region(frame)
+            nx, ny = self._find_troop_template(frame, tmpl, is_custom=is_cust, region=roi)
+            if nx is None:
+                logger.debug("%s '%s' depleted after pass %d wave %d", kind.capitalize(), tmpl, pass_idx, wave)
+                return frame, False
+            cur_x, cur_y = nx, ny
+        return frame, False
+
+    def recheck_and_deploy_remaining(self, stop_event=None, max_passes=3, verify_battle_live=False) -> bool:
         """
         Post-deployment verification sweep:
         Re-scans the bottom deployment bar to ensure no troops, heroes, siege machines,
-        or spells were missed or left behind. If any unit is detected still on the bar,
-        it selects and deploys it immediately.
+        or spells were missed or left behind. Returns True if any unit was redeployed.
         """
         ev = stop_event or self.stop_event
         logger.info("Starting deploy bar verification sweep for leftover units...")
+        deployed_any_overall = False
 
-        for pass_idx in range(1, max_passes + 1):
-            if ev and ev.is_set():
-                return
-            frame = self.input.window_service.screenshot()
-            if frame is None:
-                return
-            self._sync_frame_size(frame)
-            roi = self.vision.bottom_half_region(frame)
+        try:
+            for pass_idx in range(1, max_passes + 1):
+                if ev and ev.is_set():
+                    break
+                frame = self.input.window_service.screenshot()
+                if frame is None:
+                    break
+                if self.event_handler is not None:
+                    try:
+                        frame, _ = self._reward_checkpoint(frame)
+                    except (InterruptedError, RuntimeError):
+                        break
+                self._sync_frame_size(frame)
+                if not self._is_battle_still_live(frame, verify_battle_live=verify_battle_live):
+                    logger.info("Deploy bar recheck (pass %d): battle already ended — stopping sweep.", pass_idx)
+                    break
 
-            found_any = False
+                roi = self._deploy_bar_region(frame)
+                found_any = False
 
-            # 1. Recheck Siege Machines
-            if not getattr(self, '_siege_deployed', False):
-                sieges = ['loglauncher.png', 'siegebarracks.png']
-                for siege in sieges:
+                # 1. Recheck Siege Machines
+                if not getattr(self, '_siege_deployed', False):
+                    for siege in ('loglauncher.png', 'siegebarracks.png'):
+                        if ev and ev.is_set():
+                            return deployed_any_overall
+                        sx, sy = self._find_troop_template(frame, siege, is_custom=False, region=roi)
+                        if sx is not None:
+                            found_any = True
+                            deployed_any_overall = True
+                            self._siege_deployed = True
+                            logger.info("Deploy bar recheck (pass %d): un-deployed siege '%s' found at (%d, %d)", pass_idx, siege, sx, sy)
+                            self._deploy_single_unit_from_bar(frame, sx, sy, kind='troop', label=siege)
+                            fresh = self.input.window_service.screenshot()
+                            if fresh is not None:
+                                self._sync_frame_size(fresh)
+                                frame = fresh
+                                roi = self._deploy_bar_region(frame)
+
+                # 2. Recheck Heroes (never re-deploy heroes that were already deployed!)
+                if self._is_hero_deploy_enabled():
+                    deployed_heroes = getattr(self, '_deployed_heroes', set())
+                    for hero in ('queen', 'warden', 'RC', 'king', 'prince', 'dragonduke'):
+                        if hero in deployed_heroes:
+                            continue
+                        if ev and ev.is_set():
+                            return deployed_any_overall
+                        hx, hy = self._find_troop_template(frame, f'{hero}.png', is_custom=False, region=roi)
+                        if hx is not None:
+                            found_any = True
+                            deployed_any_overall = True
+                            deployed_heroes.add(hero)
+                            self._deployed_heroes = deployed_heroes
+                            logger.info("Deploy bar recheck (pass %d): un-deployed hero '%s' found at (%d, %d) — deploying!", pass_idx, hero, hx, hy)
+                            self._deploy_single_unit_from_bar(frame, hx, hy, kind='hero', label=hero)
+                            delay = self._get_hero_ability_delay(hero)
+                            if delay is not None:
+                                ability_ready_at = time.time() + delay
+                                if not hasattr(self, '_pending_hero_abilities') or self._pending_hero_abilities is None:
+                                    self._pending_hero_abilities = []
+                                self._pending_hero_abilities.append((hero, hx, hy, None, ability_ready_at))
+                            fresh = self.input.window_service.screenshot()
+                            if fresh is not None:
+                                self._sync_frame_size(fresh)
+                                frame = fresh
+                                roi = self._deploy_bar_region(frame)
+
+                # 3. Recheck Strategy & Fallback Troops (adaptive wave deploy)
+                for tmpl, is_cust in self._get_candidate_troop_templates():
+                    if ev and ev.is_set():
+                        return deployed_any_overall
+                    tx, ty = self._find_troop_template(frame, tmpl, is_custom=is_cust, region=roi)
+                    if tx is not None:
+                        found_any = True
+                        deployed_any_overall = True
+                        frame, stop_now = self._redeploy_card_in_waves(
+                            frame, tmpl, is_cust, tx, ty, ev,
+                            kind='troop', pass_idx=pass_idx,
+                            max_waves=_REDEPLOY_MAX_WAVES, wave_taps=_REDEPLOY_WAVE_TAPS,
+                            tap_pause=0.055, points_builder=self._build_redeploy_points,
+                            check_rewards=True, verify_battle_live=verify_battle_live,
+                        )
+                        if stop_now or frame is None:
+                            return deployed_any_overall
+                        roi = self._deploy_bar_region(frame)
+
+                # 4. Recheck Spells (respecting custom strategy toggle and uncapped custom spells)
+                if self._is_spell_deploy_enabled():
+                    for sp, sp_cust in self._get_candidate_spell_templates():
+                        if ev and ev.is_set():
+                            return deployed_any_overall
+                        sx, sy = self._find_troop_template(frame, sp, is_custom=sp_cust, region=roi)
+                        if sx is not None:
+                            found_any = True
+                            deployed_any_overall = True
+                            frame, stop_now = self._redeploy_card_in_waves(
+                                frame, sp, sp_cust, sx, sy, ev,
+                                kind='spell', pass_idx=pass_idx,
+                                max_waves=_REDEPLOY_SPELL_MAX_WAVES, wave_taps=_REDEPLOY_SPELL_WAVE_TAPS,
+                                tap_pause=0.14, points_builder=self._build_redeploy_spell_points,
+                                check_rewards=False, verify_battle_live=verify_battle_live,
+                            )
+                            if stop_now or frame is None:
+                                return deployed_any_overall
+                            roi = self._deploy_bar_region(frame)
+
+                if not found_any:
+                    logger.info("Deploy bar recheck: all units verified deployed on pass %d.", pass_idx)
+                    break
+                if pass_idx < max_passes and self._wait_step(ev, 0.25):
+                    break
+        finally:
+            if getattr(self, '_initial_deploy_done_at', None) is None and not (ev and ev.is_set()):
+                self._initial_deploy_done_at = time.time()
+
+        return deployed_any_overall
+
+    def maybe_run_delayed_recheck(self, stop_event=None, status_callback=None) -> bool:
+        """Run the one-time 30-second additional check for leftover troops while the battle is live."""
+        ev = stop_event or self.stop_event
+        if getattr(self, '_delayed_recheck_done', False):
+            return False
+        done_at = getattr(self, '_initial_deploy_done_at', None)
+        if done_at is None:
+            return False
+        delay = float(getattr(self, '_additional_recheck_delay', _ADDITIONAL_REDEPLOY_DELAY_SECONDS))
+        if (time.time() - done_at) < delay:
+            return False
+        if ev and ev.is_set():
+            return False
+
+        self._delayed_recheck_done = True
+        frame = self.input.window_service.screenshot()
+        if frame is None:
+            return False
+        if self.event_handler is not None:
+            try:
+                frame, _ = self._reward_checkpoint(frame)
+            except (InterruptedError, RuntimeError):
+                return False
+        if not self._is_battle_still_live(frame, verify_battle_live=True):
+            logger.info("30s additional troop check skipped — battle already finished.")
+            return False
+
+        logger.info("Running 30s additional troop check for leftover units...")
+        if status_callback:
+            status_callback("30s check: verifying leftover troops...")
+        deployed = self.recheck_and_deploy_remaining(ev, max_passes=2, verify_battle_live=True)
+        if deployed:
+            logger.info("30s additional troop check: deployed leftover units.")
+            if status_callback:
+                status_callback("30s check: leftover units deployed")
+        else:
+            logger.info("30s additional troop check: no remaining units found.")
+
+        if (
+            not getattr(self, '_in_ability_wait', False)
+            and getattr(self, '_pending_hero_abilities', None)
+            and not (ev and ev.is_set())
+        ):
+            self.trigger_pending_abilities(ev)
+        return bool(deployed)
+
+    def _safe_drag_corner_point(self, corner: str, frame) -> Tuple[int, int]:
+        """Expand a corner drag anchor while clamping strictly inside playable grass bounds."""
+        rx, ry = self._expand_loc(*self._point(corner))
+        if frame is not None and getattr(frame, 'size', 0):
+            (fh, fw) = frame.shape[:2]
+            return self._clamp_playable_point(rx, ry, fw, fh, x_pad=0.04, y_min=0.06, y_max=0.73)
+        return (rx, ry)
+
+    def _finish_deploy_sequence(
+        self,
+        frame,
+        ev,
+        *,
+        deploy_secondary: bool = True,
+        deploy_golden: bool = True,
+        deploy_heroes_flag: bool = True,
+        deploy_spells_flag: bool = True,
+    ) -> None:
+        """Run secondary/hero/spell stages, pause for a clean gap, then verify leftover units and trigger abilities."""
+        if ev and ev.is_set():
+            return
+        if deploy_secondary or deploy_golden or deploy_heroes_flag or deploy_spells_flag:
+            cur = self.input.window_service.screenshot()
+            if cur is not None:
+                self._sync_frame_size(cur)
+                if deploy_secondary:
+                    self.deploy_secondary_troop(cur, ev)
                     if ev and ev.is_set():
                         return
-                    sx, sy = self._find_troop_template(frame, siege, is_custom=False, region=roi)
-                    if sx is not None:
-                        found_any = True
-                        self._siege_deployed = True
-                        logger.info("Deploy bar recheck (pass %d): un-deployed siege '%s' found at (%d, %d)", pass_idx, siege, sx, sy)
-                        self.input.click(sx, sy, pause=0.2, rand=False)
-                        dp = self._get_hero_deploy_point(frame)
-                        self.input.click(dp[0], dp[1], pause=0.15, rand=False)
-                        self.input.click(dp[0], dp[1], pause=0.2, rand=False)
-                        fresh = self.input.window_service.screenshot()
-                        if fresh is not None:
-                            frame = fresh
-                            roi = self.vision.bottom_half_region(frame)
-
-            # 2. Recheck Heroes (never re-deploy heroes that were already deployed!)
-            deployed_heroes = getattr(self, '_deployed_heroes', set())
-            heroes = ['queen', 'warden', 'RC', 'king', 'prince', 'dragonduke']
-            for hero in heroes:
-                if hero in deployed_heroes:
-                    continue
-                if ev and ev.is_set():
-                    return
-                hx, hy = self._find_troop_template(frame, f'{hero}.png', is_custom=False, region=roi)
-                if hx is not None:
-                    found_any = True
-                    deployed_heroes.add(hero)
-                    self._deployed_heroes = deployed_heroes
-                    logger.info("Deploy bar recheck (pass %d): un-deployed hero '%s' found at (%d, %d) — deploying!", pass_idx, hero, hx, hy)
-                    self.input.click(hx, hy, pause=0.2, rand=False)
-                    dp = self._get_hero_deploy_point(frame)
-                    self.input.click(dp[0], dp[1], pause=0.15, rand=False)
-                    self.input.click(dp[0], dp[1], pause=0.2, rand=False)
-                    delay = self._get_hero_ability_delay(hero)
-                    if delay is not None:
-                        ability_ready_at = time.time() + delay
-                        if not hasattr(self, '_pending_hero_abilities') or self._pending_hero_abilities is None:
-                            self._pending_hero_abilities = []
-                        self._pending_hero_abilities.append((hero, hx, hy, None, ability_ready_at))
-                    fresh = self.input.window_service.screenshot()
-                    if fresh is not None:
-                        frame = fresh
-                        roi = self.vision.bottom_half_region(frame)
-
-            # 3. Recheck Strategy Troops
-            troop_candidates = self._get_candidate_troop_templates()
-            for tmpl, is_cust in troop_candidates:
-                if ev and ev.is_set():
-                    return
-                tx, ty = self._find_troop_template(frame, tmpl, is_custom=is_cust, region=roi)
-                if tx is not None:
-                    found_any = True
-                    logger.info("Deploy bar recheck (pass %d): remaining troop '%s' found at (%d, %d) — deploying!", pass_idx, tmpl, tx, ty)
-                    self.input.click(tx, ty, pause=0.2, rand=False)
-                    # Rapid perimeter taps to deploy remaining stack
-                    for _ in range(20):
+                    cur = self.input.window_service.screenshot()
+                    if cur is not None:
+                        self._sync_frame_size(cur)
+                if cur is not None:
+                    if deploy_golden and self.deploy_golden_drags_if_present(cur, ev):
+                        return
+                    if deploy_heroes_flag:
+                        self.deploy_heroes(cur)
                         if ev and ev.is_set():
                             return
-                        px, py = self._random_four_edge_point(frame)
-                        self.input.click(px, py, pause=0.08, rand=False)
-                    fresh = self.input.window_service.screenshot()
-                    if fresh is not None:
-                        frame = fresh
-                        roi = self.vision.bottom_half_region(frame)
+                if deploy_spells_flag:
+                    cur = self.input.window_service.screenshot()
+                    if cur is not None:
+                        self._sync_frame_size(cur)
+                        self.deploy_spells(cur)
 
-            # 4. Recheck Spells
-            for sp in ('rage.png', 'earthquake.png'):
-                if ev and ev.is_set():
-                    return
-                sx, sy = self._find_troop_template(frame, sp, is_custom=False, region=roi)
-                if sx is not None:
-                    found_any = True
-                    logger.info("Deploy bar recheck (pass %d): un-deployed spell '%s' found at (%d, %d)", pass_idx, sp, sx, sy)
-                    self.input.click(sx, sy, pause=0.2, rand=False)
-                    (fh, fw) = frame.shape[:2]
-                    self.input.click(fw // 2, int(fh * 0.45), pause=0.2, rand=False)
-                    fresh = self.input.window_service.screenshot()
-                    if fresh is not None:
-                        frame = fresh
-                        roi = self.vision.bottom_half_region(frame)
-
-            if not found_any:
-                logger.info("Deploy bar recheck: all units verified deployed on pass %d.", pass_idx)
-                break
+        if ev and ev.is_set():
+            return
+        gap = float(getattr(self, '_initial_redeploy_gap', _INITIAL_REDEPLOY_GAP_SECONDS))
+        if gap > 0:
+            logger.info("Initial deployment finished — waiting %.1fs before leftover troop sweep...", gap)
+            if self._wait_step(ev, gap):
+                return
+        self.recheck_and_deploy_remaining(ev)
+        self.trigger_pending_abilities(ev)
 
 
 
 class TroopSpamStrategy(AttackStrategy):
     
-    def __init__(self, input_service, vision_service, config, stop_event, troop_name, duration, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, secondary_template = '', secondary_count = 12, rage_spell = False):
-        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method, rage_spell = rage_spell)
+    def __init__(self, input_service, vision_service, config, stop_event, troop_name, duration, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, secondary_template = '', secondary_count = 12):
+        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method)
         self.troop_name = troop_name
         self.duration = duration
         self.status_callback = status_callback
@@ -920,16 +1442,16 @@ class TroopSpamStrategy(AttackStrategy):
         frame, _ = self._reward_checkpoint(frame)
         self._sync_frame_size(frame)
         logger.info(f'''Executing {self.troop_name} strategy''')
-        roi = self.vision.bottom_half_region(frame)
-        (tx, ty) = self.vision.find_template(frame, f'''{self.troop_name}.png''', region = roi)
-        if tx is None or self._is_card_greyed_out(frame, tx, ty):
+        roi = self._deploy_bar_region(frame)
+        (tx, ty) = self._find_troop_template(frame, f'''{self.troop_name}.png''', region = roi)
+        if tx is None:
             msg = f'''Troop {self.troop_name} not found or already deployed!'''
             logger.warning(msg)
             if self.status_callback:
                 self.status_callback(msg)
             return False
-        self.input.click(tx, ty, pause = 0.3, rand = False)
-        if ev and ev.wait(0.2):
+        self.input.click(tx, ty, pause = 0.25, rand = False)
+        if self._wait_step(ev, 0.15):
             return True
 
         zone_sets = _load_deploy_zones()
@@ -948,42 +1470,19 @@ class TroopSpamStrategy(AttackStrategy):
                         return True
                     px = int(round(rx * sx)) + random.randint(-8, 8)
                     py = int(round(ry * sy)) + random.randint(-8, 8)
-                    px = max(0, min(fw - 1, px))
-                    py = max(0, min(fh - 1, py))
+                    px, py = self._clamp_playable_point(px, py, fw, fh, x_pad=0.03, y_min=0.05, y_max=0.74)
                     fresh, handled = self._reward_checkpoint(selected=f'{self.troop_name}.png')
                     if handled and fresh is None:
                         break
                     self.input.click_at(px, py, rand=False)
-                    delay = random.uniform(0.15, 0.35)
-                    if ev:
-                        ev.wait(delay)
-                    else:
-                        time.sleep(delay)
+                    self._notify_tracker_drop(px, py, kind='troop', label=self.troop_name)
+                    if self._wait_step(ev, random.uniform(0.15, 0.35)):
+                        return True
             except (InterruptedError, RuntimeError):
                 return True
             if ev and ev.is_set():
                 return True
-            frame = self.input.window_service.screenshot()
-            if frame is not None:
-                self._sync_frame_size(frame)
-                self.deploy_secondary_troop(frame, ev)
-                if ev and ev.is_set():
-                    return True
-                frame = self.input.window_service.screenshot()
-                if frame is None:
-                    return True
-                self._sync_frame_size(frame)
-                if self.deploy_golden_drags_if_present(frame, ev):
-                    return True
-                self.deploy_heroes(frame)
-                if ev and ev.is_set():
-                    return True
-                frame = self.input.window_service.screenshot()
-                if frame is not None:
-                    self._sync_frame_size(frame)
-                    self.deploy_spells(frame)
-            self.recheck_and_deploy_remaining(ev)
-            self.trigger_pending_abilities(ev)
+            self._finish_deploy_sequence(frame, ev)
             return True
 
         # Original drag deploy (runs when deploy_zones.json doesn't exist).
@@ -1009,8 +1508,9 @@ class TroopSpamStrategy(AttackStrategy):
             idx = (start_idx + i * direction) % 4
             ordered_corners.append(corners[idx])
         start_corner = ordered_corners[0]
-        (curr_x, curr_y) = self._expand_loc(*self._point(start_corner))
+        (curr_x, curr_y) = self._safe_drag_corner_point(start_corner, frame)
         self.input.mouse_down(curr_x, curr_y)
+        self._notify_tracker_drop(curr_x, curr_y, kind='troop', label=self.troop_name)
         if ev and ev.wait(0.65):
             self.input.mouse_up(curr_x, curr_y)
             return True
@@ -1026,35 +1526,17 @@ class TroopSpamStrategy(AttackStrategy):
                         break
                     self.input.mouse_down(curr_x, curr_y)
                 next_c = ordered_corners[i + 1]
-                (target_x, target_y) = self._expand_loc(*self._point(next_c))
+                (target_x, target_y) = self._safe_drag_corner_point(next_c, frame)
                 duration = random.uniform(segment_duration * 0.9, segment_duration * 1.1)
                 self.input.human_move(curr_x, curr_y, target_x, target_y, duration = duration)
+                self._notify_tracker_drop((curr_x + target_x) // 2, (curr_y + target_y) // 2, kind='troop', label=self.troop_name)
+                self._notify_tracker_drop(target_x, target_y, kind='troop', label=self.troop_name)
                 curr_y = target_y
                 curr_x = target_x
             self.input.mouse_up(curr_x, curr_y)
             if ev and ev.is_set():
                 return True
-            frame = self.input.window_service.screenshot()
-            if not frame is None:
-                self._sync_frame_size(frame)
-                self.deploy_secondary_troop(frame, ev)
-                if ev and ev.is_set():
-                    return True
-                frame = self.input.window_service.screenshot()
-                if frame is None:
-                    return True
-                self._sync_frame_size(frame)
-                if self.deploy_golden_drags_if_present(frame, ev):
-                    return True
-                self.deploy_heroes(frame)
-                if ev and ev.is_set():
-                    return True
-                frame = self.input.window_service.screenshot()
-                if not frame is None:
-                    self._sync_frame_size(frame)
-                    self.deploy_spells(frame)
-            self.recheck_and_deploy_remaining(ev)
-            self.trigger_pending_abilities(ev)
+            self._finish_deploy_sequence(frame, ev)
             return True
         finally:
             self.input.mouse_up(curr_x, curr_y)
@@ -1064,7 +1546,7 @@ class TroopSpamStrategy(AttackStrategy):
 
 class EdragStrategy(AttackStrategy):
     
-    def __init__(self, input_service, vision_service, config, stop_event, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, secondary_template = '', secondary_count = 12, rage_spell = False):
+    def __init__(self, input_service, vision_service, config, stop_event, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, secondary_template = '', secondary_count = 12):
         super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method)
         self.status_callback = status_callback
         self.secondary_template = secondary_template
@@ -1084,50 +1566,92 @@ class EdragStrategy(AttackStrategy):
             return False
         if ev and ev.is_set():
             return True
-        frame = self.input.window_service.screenshot()
-        if not frame is None:
-            self._sync_frame_size(frame)
-            self.deploy_secondary_troop(frame, ev)
-            if ev and ev.is_set():
-                return True
-            frame = self.input.window_service.screenshot()
-            if frame is None:
-                return True
-            self._sync_frame_size(frame)
-            if self.deploy_golden_drags_if_present(frame, ev):
-                return True
-            self.deploy_heroes(frame)
-            if ev and ev.is_set():
-                return True
-            frame = self.input.window_service.screenshot()
-            if not frame is None:
-                self._sync_frame_size(frame)
-                self.deploy_spells(frame)
-        self.recheck_and_deploy_remaining(ev)
-        self.trigger_pending_abilities(ev)
+        self._finish_deploy_sequence(frame, ev)
         return True
 
 
 class CustomArmyStrategy(AttackStrategy):
     '''Dynamic multi-troop attack strategy driven by custom user strategy configuration.'''
 
-    def __init__(self, input_service, vision_service, config, stop_event, strategy_data, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE, rage_spell = False):
-        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method, rage_spell = rage_spell)
+    def __init__(self, input_service, vision_service, config, stop_event, strategy_data, status_callback = None, earthquake_method = EARTHQUAKE_METHOD_CURVE):
+        super().__init__(input_service, vision_service, config, stop_event, earthquake_method = earthquake_method)
         self.strategy_data = strategy_data
         self.status_callback = status_callback
 
     def _find_troop_icon(self, frame, troop_conf):
         """Find active troop icon on the deployment bar with multi-threshold fallback, ignoring depleted cards."""
-        roi = self.vision.bottom_half_region(frame)
+        roi = self._deploy_bar_region(frame)
         template = troop_conf.get('template', '')
         is_custom = troop_conf.get('is_custom_image', False)
         return self._find_troop_template(frame, template, is_custom=is_custom, region=roi, check_active=True)
+
+    def _resolve_custom_deployment_points(self, frame, chosen: dict) -> List[Tuple[int, int]]:
+        """Scale and order user-drawn custom deployment lines & click points for the active capture size."""
+        (fh, fw) = frame.shape[:2]
+        battle_points: List[Tuple[int, int]] = []
+        ref_w = float(chosen.get('ref_width', 1288) or 1288)
+        ref_h = float(chosen.get('ref_height', 725) or 725)
+
+        lines_cfg = chosen.get('lines', [])
+        if lines_cfg:
+            for line_data in lines_cfg:
+                st = line_data.get('start', {})
+                en = line_data.get('end', {})
+                p1_x = st.get('nx', st.get('x', 0) / ref_w) * fw
+                p1_y = st.get('ny', st.get('y', 0) / ref_h) * fh
+                p2_x = en.get('nx', en.get('x', 0) / ref_w) * fw
+                p2_y = en.get('ny', en.get('y', 0) / ref_h) * fh
+
+                line_k = int(line_data.get('count', chosen.get('points_per_line', 8)))
+                scale_factor = fw / ref_w if ref_w > 0 else 1.0
+                spc = float(line_data.get('min_spacing', chosen.get('min_spacing', 40))) * scale_factor
+                battle_points.extend(
+                    sample_line_points(
+                        (p1_x, p1_y),
+                        (p2_x, p2_y),
+                        count=line_k,
+                        min_spacing=spc,
+                        existing_points=battle_points,
+                    )
+                )
+
+            for p in chosen.get('points', []):
+                if p.get('source') == 'click':
+                    px = int(round(p.get('nx', p.get('x', 0) / ref_w) * fw))
+                    py = int(round(p.get('ny', p.get('y', 0) / ref_h) * fh))
+                    battle_points.append((px, py))
+        else:
+            for p in chosen.get('points', []):
+                px = int(round(p.get('nx', p.get('x', 0) / ref_w) * fw))
+                py = int(round(p.get('ny', p.get('y', 0) / ref_h) * fh))
+                battle_points.append((px, py))
+
+        if not battle_points:
+            logger.warning("Custom set '%s' has 0 points, using four-edge fallbacks", chosen.get('name'))
+            battle_points = [self._random_four_edge_point(frame) for _ in range(10)]
+
+        clamped_pts = [
+            (
+                max(25, min(fw - 25, int(bx))),
+                max(45, min(int(fh * 0.76), int(by))),
+            )
+            for bx, by in battle_points
+        ]
+
+        order_mode = chosen.get('order_mode', 'randomized')
+        if order_mode == 'randomized':
+            random.shuffle(clamped_pts)
+        elif order_mode == 'reverse':
+            clamped_pts.reverse()
+        return clamped_pts
 
     def _deploy_single_troop(self, frame, troop_conf, ev):
         troop_name = troop_conf.get('name', 'Custom Troop')
         deploy_style = troop_conf.get('deploy_style', 'four_edge_spam')
         count = int(troop_conf.get('count', 0))
         delay = float(troop_conf.get('delay', 0.15))
+        tpl_raw = str(troop_conf.get('template', '') or '')
+        troop_label = troop_name if str(troop_name or '').strip().lower() not in ('', 'custom troop', 'troop') else tpl_raw
 
         logger.info('Deploying troop %s using style %s (count=%d)', troop_name, deploy_style, count)
 
@@ -1140,22 +1664,33 @@ class CustomArmyStrategy(AttackStrategy):
             return False
 
         # Select troop
-        self.input.click(tx, ty, pause = 0.3, rand = False)
-        if ev and ev.wait(0.2):
+        self.input.click(tx, ty, pause = 0.10, rand = False)
+        if ev and ev.wait(0.06):
             return True
+
+        def _check_step_and_card(step_idx: int, cur_frame):
+            if step_idx == 0 or (step_idx % 4 == 0):
+                fresh_f, handled = self._reward_checkpoint()
+                if handled and fresh_f is None:
+                    return cur_frame, True
+                if fresh_f is not None:
+                    cur_frame = fresh_f
+                    if step_idx >= 2 and self._is_card_greyed_out(cur_frame, tx, ty):
+                        logger.debug("Troop '%s' card depleted after %d tap(s)", troop_name, step_idx)
+                        return cur_frame, True
+            return cur_frame, False
 
         if deploy_style == 'diamond_perimeter':
             tap_count = count if count > 0 else 18
-            for _ in range(tap_count):
+            for step_i in range(tap_count):
                 if ev and ev.is_set():
                     return True
-                fresh, handled = self._reward_checkpoint()
-                if handled and fresh is None:
+                frame, stop_loop = _check_step_and_card(step_i, frame)
+                if stop_loop:
                     break
-                if fresh is not None:
-                    frame = fresh
                 px, py = self._random_diamond_perimeter_point(frame)
-                self.input.click(px, py, pause = max(0.06, delay), rand = False)
+                self.input.click(px, py, pause = max(0.05, delay), rand = False)
+                self._notify_tracker_drop(px, py, kind='troop', label=troop_label)
 
         elif deploy_style == 'custom_zones':
             zone_sets = _load_deploy_zones()
@@ -1168,28 +1703,28 @@ class CustomArmyStrategy(AttackStrategy):
                 for i in range(tap_count):
                     if ev and ev.is_set():
                         return True
-                    fresh, handled = self._reward_checkpoint()
-                    if handled and fresh is None:
+                    frame, stop_loop = _check_step_and_card(i, frame)
+                    if stop_loop:
                         break
                     rx, ry = chosen[i % len(chosen)]
                     px = max(40, min(fw - 40, int(round(rx * sx)) + random.randint(-12, 12)))
                     py = max(60, min(int(fh * 0.78), int(round(ry * sy)) + random.randint(-12, 12)))
                     self.input.click_at(px, py, rand=False)
+                    self._notify_tracker_drop(px, py, kind='troop', label=troop_label)
                     if ev:
-                        ev.wait(max(0.06, delay))
+                        ev.wait(max(0.05, delay))
                     else:
-                        time.sleep(max(0.06, delay))
+                        time.sleep(max(0.05, delay))
             else:
-                for _ in range(tap_count):
+                for step_i in range(tap_count):
                     if ev and ev.is_set():
                         return True
-                    fresh, handled = self._reward_checkpoint()
-                    if handled and fresh is None:
+                    frame, stop_loop = _check_step_and_card(step_i, frame)
+                    if stop_loop:
                         break
-                    if fresh is not None:
-                        frame = fresh
                     px, py = self._random_four_edge_point(frame)
-                    self.input.click(px, py, pause = max(0.06, delay), rand = False)
+                    self.input.click(px, py, pause = max(0.05, delay), rand = False)
+                    self._notify_tracker_drop(px, py, kind='troop', label=troop_label)
 
         elif deploy_style == 'corner_focus':
             tap_count = count if count > 0 else 20
@@ -1201,17 +1736,16 @@ class CustomArmyStrategy(AttackStrategy):
                 (int(fw * 0.65), int(fh * 0.22)), # Top-Right
             ]
             base_x, base_y = random.choice(corner_spots)
-            for _ in range(tap_count):
+            for step_i in range(tap_count):
                 if ev and ev.is_set():
                     return True
-                fresh, handled = self._reward_checkpoint()
-                if handled and fresh is None:
+                frame, stop_loop = _check_step_and_card(step_i, frame)
+                if stop_loop:
                     break
-                if fresh is not None:
-                    frame = fresh
                 cx = max(40, min(fw - 40, base_x + random.randint(-40, 40)))
                 cy = max(60, min(int(fh * 0.78), base_y + random.randint(-40, 40)))
-                self.input.click(cx, cy, pause = max(0.06, delay), rand = False)
+                self.input.click(cx, cy, pause = max(0.05, delay), rand = False)
+                self._notify_tracker_drop(cx, cy, kind='troop', label=troop_label)
 
         elif deploy_style == 'custom_deployment':
             custom_sets = self.strategy_data.get('custom_deployments', [])
@@ -1219,16 +1753,15 @@ class CustomArmyStrategy(AttackStrategy):
             if not valid_sets:
                 logger.warning("No custom deployment sets configured; falling back to four-edge spam")
                 tap_count = count if count > 0 else 30
-                for _ in range(tap_count):
+                for step_i in range(tap_count):
                     if ev and ev.is_set():
                         return True
-                    fresh, handled = self._reward_checkpoint()
-                    if handled and fresh is None:
+                    frame, stop_loop = _check_step_and_card(step_i, frame)
+                    if stop_loop:
                         break
-                    if fresh is not None:
-                        frame = fresh
                     px, py = self._random_four_edge_point(frame)
-                    self.input.click(px, py, pause = max(0.06, delay), rand = False)
+                    self.input.click(px, py, pause = max(0.05, delay), rand = False)
+                    self._notify_tracker_drop(px, py, kind='troop', label=troop_label)
             else:
                 chosen = random.choice(valid_sets)
                 (fh, fw) = frame.shape[:2]
@@ -1236,60 +1769,7 @@ class CustomArmyStrategy(AttackStrategy):
                     "Custom Deployment: executing '%s' (out of %d sets) on resolution %dx%d",
                     chosen.get('name', 'Custom Set'), len(valid_sets), fw, fh
                 )
-
-                battle_points: List[Tuple[int, int]] = []
-                ref_w = float(chosen.get('ref_width', 1288) or 1288)
-                ref_h = float(chosen.get('ref_height', 725) or 725)
-
-                lines_cfg = chosen.get('lines', [])
-                if lines_cfg:
-                    for line_data in lines_cfg:
-                        st = line_data.get('start', {})
-                        en = line_data.get('end', {})
-                        p1_x = st.get('nx', st.get('x', 0) / ref_w) * fw
-                        p1_y = st.get('ny', st.get('y', 0) / ref_h) * fh
-                        p2_x = en.get('nx', en.get('x', 0) / ref_w) * fw
-                        p2_y = en.get('ny', en.get('y', 0) / ref_h) * fh
-
-                        line_k = int(line_data.get('count', chosen.get('points_per_line', 8)))
-                        scale_factor = fw / ref_w if ref_w > 0 else 1.0
-                        spc = float(line_data.get('min_spacing', chosen.get('min_spacing', 40))) * scale_factor
-
-                        sampled_line = sample_line_points(
-                            (p1_x, p1_y),
-                            (p2_x, p2_y),
-                            count=line_k,
-                            min_spacing=spc,
-                            existing_points=battle_points
-                        )
-                        battle_points.extend(sampled_line)
-
-                    for p in chosen.get('points', []):
-                        if p.get('source') == 'click':
-                            px = int(round(p.get('nx', p.get('x', 0) / ref_w) * fw))
-                            py = int(round(p.get('ny', p.get('y', 0) / ref_h) * fh))
-                            battle_points.append((px, py))
-                else:
-                    for p in chosen.get('points', []):
-                        px = int(round(p.get('nx', p.get('x', 0) / ref_w) * fw))
-                        py = int(round(p.get('ny', p.get('y', 0) / ref_h) * fh))
-                        battle_points.append((px, py))
-
-                if not battle_points:
-                    logger.warning("Custom set '%s' has 0 points, using four-edge fallbacks", chosen.get('name'))
-                    battle_points = [self._random_four_edge_point(frame) for _ in range(10)]
-
-                clamped_pts = []
-                for bx, by in battle_points:
-                    c_x = max(25, min(fw - 25, int(bx)))
-                    c_y = max(45, min(int(fh * 0.88), int(by)))
-                    clamped_pts.append((c_x, c_y))
-
-                order_mode = chosen.get('order_mode', 'randomized')
-                if order_mode == 'randomized':
-                    random.shuffle(clamped_pts)
-                elif order_mode == 'reverse':
-                    clamped_pts.reverse()
+                clamped_pts = self._resolve_custom_deployment_points(frame, chosen)
 
                 delay_mode = chosen.get('delay_mode', 'random')
                 min_d = float(chosen.get('min_delay', 0.08))
@@ -1303,17 +1783,16 @@ class CustomArmyStrategy(AttackStrategy):
                 for i in range(tap_count):
                     if ev and ev.is_set():
                         return True
-                    fresh, handled = self._reward_checkpoint()
-                    if handled and fresh is None:
+                    frame, stop_loop = _check_step_and_card(i, frame)
+                    if stop_loop:
                         break
-                    if fresh is not None:
-                        frame = fresh
 
                     pt_x, pt_y = clamped_pts[i % len(clamped_pts)]
                     tap_x = max(20, min(fw - 20, pt_x + random.randint(-4, 4)))
-                    tap_y = max(40, min(int(fh * 0.88), pt_y + random.randint(-4, 4)))
+                    tap_y = max(40, min(int(fh * 0.76), pt_y + random.randint(-4, 4)))
 
                     self.input.click_at(tap_x, tap_y, rand=False)
+                    self._notify_tracker_drop(tap_x, tap_y, kind='troop', label=troop_label)
 
                     if delay_mode == 'random':
                         step_delay = random.uniform(min_d, max_d)
@@ -1329,18 +1808,134 @@ class CustomArmyStrategy(AttackStrategy):
         else:
             # Default 'four_edge_spam' (rapid taps distributed evenly across all 4 edges)
             tap_count = count if count > 0 else 30
-            for _ in range(tap_count):
+            for step_i in range(tap_count):
                 if ev and ev.is_set():
                     return True
-                fresh, handled = self._reward_checkpoint()
-                if handled and fresh is None:
+                frame, stop_loop = _check_step_and_card(step_i, frame)
+                if stop_loop:
                     break
-                if fresh is not None:
-                    frame = fresh
                 px, py = self._random_four_edge_point(frame)
-                self.input.click(px, py, pause = max(0.06, delay), rand = False)
+                self.input.click(px, py, pause = max(0.05, delay), rand = False)
+                self._notify_tracker_drop(px, py, kind='troop', label=troop_label)
 
         return True
+
+    def deploy_spells(self, frame):
+        """Deploy custom spells (linked to random distinct UnitTrackers, custom paths, or core spread)."""
+        custom_spells = self.strategy_data.get('spells') if isinstance(self.strategy_data, dict) else None
+        if not isinstance(custom_spells, list) or not custom_spells:
+            return super().deploy_spells(frame)
+
+        ev = self.stop_event
+        frame, _ = self._reward_checkpoint(frame)
+        self._sync_frame_size(frame)
+        self._ensure_spell_tracking_state()
+
+        for spell_conf in custom_spells:
+            if ev and ev.is_set():
+                return None
+            tmpl = spell_conf.get('template', '')
+            if not tmpl:
+                continue
+            is_custom = bool(spell_conf.get('is_custom_image', False))
+            style = spell_conf.get('deploy_style', 'lead_inward')
+            if style == 'deploy_on_trackers':
+                style = 'lead_inward'
+            count = int(spell_conf.get('count', 0))
+            initial_delay = max(0.0, float(spell_conf.get('initial_delay', 2.0)))
+            between_delay = max(0.1, float(spell_conf.get('delay', 1.2)))
+            spell_name = spell_conf.get('name', 'Spell')
+
+            roi = self._deploy_bar_region(frame)
+            sx, sy = self._find_troop_template(frame, tmpl, is_custom=is_custom, region=roi, check_active=True)
+            if sx is None:
+                logger.debug("Custom spell '%s' not found or depleted on deploy bar — skipping", spell_name)
+                continue
+
+            if initial_delay > 0:
+                if self._wait_step(ev, initial_delay):
+                    return None
+                live = self.input.window_service.screenshot()
+                if live is not None:
+                    frame = live
+                    self._sync_frame_size(frame)
+                    roi = self._deploy_bar_region(frame)
+                    nx, ny = self._find_troop_template(frame, tmpl, is_custom=is_custom, region=roi, check_active=True)
+                    if nx is None:
+                        continue
+                    sx, sy = nx, ny
+
+            # Click the spell card ONCE to select it
+            self.input.click(sx, sy, pause=0.14, rand=False)
+            max_drops = count if count > 0 else 11
+            (fh, fw) = frame.shape[:2]
+            min_sep = float(self._min_spell_separation_px(frame))
+
+            fixed_points = self._build_spell_points_for_style(frame, style)
+
+            dropped_here = 0
+            for drop_idx in range(max_drops):
+                if ev and ev.is_set():
+                    return None
+
+                if drop_idx > 0:
+                    fresh, handled = self._reward_checkpoint(selected=tmpl, selected_scale_template=not is_custom)
+                    if handled and fresh is None:
+                        break
+                    if fresh is None:
+                        fresh = self.input.window_service.screenshot()
+                    if fresh is not None:
+                        frame = fresh
+                        self._sync_frame_size(frame)
+                        (fh, fw) = frame.shape[:2]
+                        min_sep = float(self._min_spell_separation_px(frame))
+                        if handled or count == 0:
+                            nx, ny = self._find_troop_template(
+                                frame, tmpl, is_custom=is_custom, region=self._deploy_bar_region(frame), check_active=True
+                            )
+                            if nx is not None:
+                                sx, sy = nx, ny
+                            elif self._is_card_greyed_out(frame, sx, sy):
+                                logger.debug("Custom spell '%s' depleted after %d drop(s)", spell_name, dropped_here)
+                                break
+                            elif count == 0:
+                                logger.debug("Custom spell '%s' slot disappeared after %d drop(s)", spell_name, dropped_here)
+                                break
+                        elif self._is_card_greyed_out(frame, sx, sy):
+                            logger.debug("Custom spell '%s' depleted after %d drop(s)", spell_name, dropped_here)
+                            break
+
+                target_pt: Optional[Tuple[int, int]] = None
+
+                if fixed_points:
+                    for cand in fixed_points:
+                        if all(math.hypot(cand[0] - ex, cand[1] - ey) >= min_sep for ex, ey in self._dropped_spell_points):
+                            target_pt = cand
+                            break
+                    if target_pt is None and style != 'core_curve':
+                        cand = fixed_points[drop_idx % len(fixed_points)]
+                        if all(math.hypot(cand[0] - ex, cand[1] - ey) >= (min_sep * 0.70) for ex, ey in self._dropped_spell_points):
+                            target_pt = cand
+
+                if target_pt is None:
+                    target_pt = self._pick_separated_core_point(frame, min_sep)
+
+                if target_pt is None:
+                    logger.info(
+                        "Spell '%s': no distinct non-overlapping target left (%d dropped) — avoiding stack",
+                        spell_name, dropped_here,
+                    )
+                    break
+
+                # Strictly click ONCE per spell deployment
+                self.input.click_at(target_pt[0], target_pt[1], rand=False)
+                self._record_spell_drop(target_pt)
+                dropped_here += 1
+
+                if drop_idx + 1 < max_drops and between_delay > 0:
+                    if self._wait_step(ev, between_delay):
+                        return None
+        return None
 
     def execute(self, frame, stop_event = None):
         ev = stop_event or self.stop_event
@@ -1353,18 +1948,19 @@ class CustomArmyStrategy(AttackStrategy):
         troops = self.strategy_data.get('troops', [])
         deployed_any = False
 
-        for troop in troops:
+        for idx, troop in enumerate(troops):
             if ev and ev.is_set():
                 return True
-            fresh = self.input.window_service.screenshot()
-            if fresh is not None:
-                frame = fresh
-                self._sync_frame_size(frame)
+            if idx > 0:
+                fresh = self.input.window_service.screenshot()
+                if fresh is not None:
+                    frame = fresh
+                    self._sync_frame_size(frame)
 
             ok = self._deploy_single_troop(frame, troop, ev)
             if ok:
                 deployed_any = True
-            if ev and ev.wait(0.3):
+            if ev and ev.wait(0.10):
                 return True
 
         if not deployed_any and troops:
@@ -1374,25 +1970,14 @@ class CustomArmyStrategy(AttackStrategy):
                 self.status_callback(msg)
             return False
 
-        # Deploy Heroes if enabled
-        if self.strategy_data.get('deploy_heroes', True):
-            if ev and ev.is_set():
-                return True
-            frame = self.input.window_service.screenshot()
-            if frame is not None:
-                self._sync_frame_size(frame)
-                self.deploy_golden_drags_if_present(frame, ev)
-                self.deploy_heroes(frame)
-
-        # Deploy Spells if enabled
-        if self.strategy_data.get('deploy_spells', True):
-            if ev and ev.is_set():
-                return True
-            frame = self.input.window_service.screenshot()
-            if frame is not None:
-                self._sync_frame_size(frame)
-                self.deploy_spells(frame)
-
-        self.recheck_and_deploy_remaining(ev)
-        self.trigger_pending_abilities(ev)
+        heroes_on = bool(self.strategy_data.get('deploy_heroes', True))
+        spells_on = bool(self.strategy_data.get('deploy_spells', True))
+        self._finish_deploy_sequence(
+            frame,
+            ev,
+            deploy_secondary=False,
+            deploy_golden=heroes_on,
+            deploy_heroes_flag=heroes_on,
+            deploy_spells_flag=spells_on,
+        )
         return True

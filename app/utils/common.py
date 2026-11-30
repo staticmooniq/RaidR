@@ -78,12 +78,20 @@ get_autoloot_log_path = get_log_path
 
 def get_template_path(template_name):
     '''
-Return ``templates/<16_10|16_9>/…`` for the active aspect (see :class:`app.config.Config`).
+Return ``templates/<16_10|16_9>/…`` for the active aspect (see :class:`app.config.Config`),
+falling back cleanly to the alternate aspect pack when a template only exists there.
 ``template_name`` should be a filename like ``attack.png`` (not a subpath with ``..``).
 '''
-    from app.config import Config
+    from app.config import ASPECT_16_10, ASPECT_16_9, Config
     sub = Config().aspect_key
-    return get_resource_path(f'''templates/{sub}/{template_name}''')
+    primary = get_resource_path(f'''templates/{sub}/{template_name}''')
+    if primary.is_file():
+        return primary
+    alt = ASPECT_16_9 if sub == ASPECT_16_10 else ASPECT_16_10
+    fallback = get_resource_path(f'''templates/{alt}/{template_name}''')
+    if fallback.is_file():
+        return fallback
+    return primary
 
 
 def ensure_dir(path):

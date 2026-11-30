@@ -23,7 +23,7 @@ from app.services.window import WindowService
 from app.services.input import InputService
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import (
-    Card, SectionTitle, chip_button, danger_button, neutral_button, primary_button
+    Card, SectionTitle, ThemedComboBox as QComboBox, chip_button, danger_button, neutral_button, primary_button
 )
 from app.utils.common import get_resource_path
 from app.utils.custom_strategy_store import sample_line_points
@@ -371,12 +371,12 @@ class CustomDeploymentDialog(QDialog):
         top_header = QHBoxLayout()
         top_header.setSpacing(12)
 
-        lbl_title = QLabel(f"🎯 CUSTOM DEPLOYMENT DESIGNER — <span style='color: {TOKENS['primary']};'>{self._strategy_name}</span>")
+        lbl_title = QLabel(f"CUSTOM DEPLOYMENT DESIGNER — <span style='color: {TOKENS['primary']};'>{self._strategy_name}</span>")
         lbl_title.setStyleSheet("font-size: 15px; font-weight: 700;")
         top_header.addWidget(lbl_title)
         top_header.addStretch()
 
-        self._btn_zoom_capture = primary_button("🔍 Zoom Out & Capture Game", parent=self)
+        self._btn_zoom_capture = primary_button("Zoom Out & Capture Game", parent=self)
         self._btn_zoom_capture.setToolTip("Zooms out the game camera and captures the exact 1:1 battlefield screen.")
         self._btn_zoom_capture.clicked.connect(self._on_zoom_capture_clicked)
         top_header.addWidget(self._btn_zoom_capture)
@@ -455,16 +455,16 @@ class CustomDeploymentDialog(QDialog):
         tool_btn_layout = QHBoxLayout()
         tool_btn_layout.setSpacing(6)
 
-        self._btn_tool_line = chip_button("✏️ Draw Line", parent=card_tools)
+        self._btn_tool_line = chip_button("Draw Line", parent=card_tools)
         self._btn_tool_line.setCheckable(True)
         self._btn_tool_line.setChecked(True)
         self._btn_tool_line.clicked.connect(lambda: self._select_tool('line'))
 
-        self._btn_tool_point = chip_button("📍 Click Point", parent=card_tools)
+        self._btn_tool_point = chip_button("Click Point", parent=card_tools)
         self._btn_tool_point.setCheckable(True)
         self._btn_tool_point.clicked.connect(lambda: self._select_tool('point'))
 
-        self._btn_tool_erase = chip_button("🧹 Erase", parent=card_tools)
+        self._btn_tool_erase = chip_button("Erase", parent=card_tools)
         self._btn_tool_erase.setCheckable(True)
         self._btn_tool_erase.clicked.connect(lambda: self._select_tool('erase'))
 
@@ -476,11 +476,11 @@ class CustomDeploymentDialog(QDialog):
         # Undo and Clear
         action_btn_layout = QHBoxLayout()
         action_btn_layout.setSpacing(6)
-        btn_undo = neutral_button("↩ Undo", parent=card_tools)
+        btn_undo = neutral_button("Undo", parent=card_tools)
         btn_undo.setFixedHeight(28)
         btn_undo.clicked.connect(self._canvas.undo_last)
 
-        btn_clear = neutral_button("🗑️ Clear Set", parent=card_tools)
+        btn_clear = neutral_button("Clear Set", parent=card_tools)
         btn_clear.setFixedHeight(28)
         btn_clear.clicked.connect(self._canvas.clear_canvas)
 
@@ -532,8 +532,8 @@ class CustomDeploymentDialog(QDialog):
 
         row_mode = QHBoxLayout()
         self._combo_delay_mode = QComboBox()
-        self._combo_delay_mode.addItem("🎲 Random Delay (Human-like)", "random")
-        self._combo_delay_mode.addItem("⏱️ Custom Fixed Delay", "custom")
+        self._combo_delay_mode.addItem("Random Delay (Human-like)", "random")
+        self._combo_delay_mode.addItem("Custom Fixed Delay", "custom")
         self._combo_delay_mode.currentIndexChanged.connect(self._update_timing_visibility)
         row_mode.addWidget(self._combo_delay_mode)
         tm_lay.addLayout(row_mode)
@@ -588,9 +588,9 @@ class CustomDeploymentDialog(QDialog):
         o_lay.addWidget(SectionTitle("DEPLOYMENT ORDER", parent=card_order))
 
         self._combo_order = QComboBox()
-        self._combo_order.addItem("🎲 Randomized Order (Each Battle)", "randomized")
-        self._combo_order.addItem("🔢 Sequential (As Drawn: 1, 2, 3...)", "sequential")
-        self._combo_order.addItem("🔄 Reverse Order", "reverse")
+        self._combo_order.addItem("Randomized Order (Each Battle)", "randomized")
+        self._combo_order.addItem("Sequential (As Drawn: 1, 2, 3...)", "sequential")
+        self._combo_order.addItem("Reverse Order", "reverse")
         self._combo_order.currentIndexChanged.connect(self._sync_settings_to_current_set)
         o_lay.addWidget(self._combo_order)
 
@@ -615,7 +615,7 @@ class CustomDeploymentDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         bot_bar.addWidget(btn_cancel)
 
-        btn_save = primary_button("💾 Save Custom Deployments", parent=self)
+        btn_save = primary_button("Save Custom Deployments", parent=self)
         btn_save.setMinimumWidth(180)
         btn_save.setMinimumHeight(38)
         btn_save.clicked.connect(self._on_save_clicked)
@@ -662,7 +662,7 @@ class CustomDeploymentDialog(QDialog):
 
         if frame is not None:
             fh, fw = frame.shape[:2]
-            self._status_badge.setText(f"🟢 Active Game: {fw}×{fh} px")
+            self._status_badge.setText(f"Active Game: {fw}×{fh} px")
             self._status_badge.setStyleSheet(f"""
                 background: rgba(16, 185, 129, 0.15);
                 border: 1px solid #10B981;
@@ -680,7 +680,7 @@ class CustomDeploymentDialog(QDialog):
                 frame = cv2.imread(str(ref_path))
                 if frame is not None:
                     fh, fw = frame.shape[:2]
-                    self._status_badge.setText(f"🟡 Standard Reference: {fw}×{fh} px")
+                    self._status_badge.setText(f"Standard Reference: {fw}×{fh} px")
                     self._status_badge.setStyleSheet(f"""
                         background: rgba(245, 158, 11, 0.15);
                         border: 1px solid #F59E0B;

@@ -8,17 +8,25 @@ import threading
 from typing import Callable, List, Optional, Tuple
 from app.config import ASPECT_16_10, ASPECT_16_9, Config
 from app.core.strategies import AttackStrategy, EdragStrategy, TroopSpamStrategy, _EDRAG_DELAY
+from app.core.stuck_brain import StuckScreenBrain
+from app.core.unit_tracker import UnitTracker
 from app.core.upgrader import AUTO_UPGRADE_MODES, LIVE_UPGRADE_MODES, MODE_OFF, UpgradeAdvisor
 from app.core.upgrade_menu import parse_builder_chip
 from app.core.village_state import read_hud_triplet_stable, read_village_state, read_village_state_stable
+from app.services.attack_tracer import get_attack_tracer
 from app.services.input import InputService
 from app.services.loot_ocr import LootOCR
 from app.services.vision import BOTTOM_HALF_BOT_TEMPLATES, TOP_HALF_BOT_TEMPLATES, VisionService
 from app.services.window import WindowService
+from app.utils.action_logger import ActionLogger
 from app.utils.common import get_template_path
 from app.utils.logger import setup_logger
 from app.utils.player_list_store import PlayerEntry
-from app.utils.profile_settings_store import EARTHQUAKE_METHOD_CURVE
+from app.utils.profile_settings_store import (
+    EARTHQUAKE_METHOD_CURVE,
+    load_profile_settings,
+    save_profile_settings,
+)
 logger = setup_logger('BotCore')
 _HOME_VILLAGE_BUILDER_TEMPLATES = ('builder.png', 'gbuilder.png')
 _WALL_OCR_RETRY_DRAG_BASELINE: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {
@@ -43,6 +51,10 @@ _BB_STAR_BONUS_TEMPLATE = 'bstar.png'
 _BB_BATTLE_STAR_TEMPLATE = 'bbstar.png'
 _BB_BATTLE_MACHINE_TEMPLATE = 'battlemachine.png'
 _BB_FLYING_MACHINE_TEMPLATE = 'flyingmachine.png'
+_BB_UNITS_PER_SLOT = {
+    'babydragon.png': 1,
+    'nightwitch.png': 2,
+}
 _BB_GOLD_PRIORITISE_MIN_STARS = 3
 _BB_TWO_STAR_THRESHOLD = 2        # Extras -> "2 Star": end the battle at this many stars
 _BB_SEARCH_CLOUD_TEMPLATES = ('clouds.png', 'bbsearching.png')
@@ -78,6 +90,7 @@ _STAR_BONUS_THRESHOLD = 0.75
 _TROOP_FAILURE_LIMIT = 4
 _TROOP_RETRY_WAIT_SECONDS = 15  # training is instant since the Mar 2025 "Clash Anytime" update — this only lets the UI settle
 _RELOAD_GRACE_SECONDS = 180  # let a quick phone check finish before reconnecting over it
+_STUCK_BRAIN_TRIGGER_SECONDS = 15.0  # wake offline StuckScreenBrain after 10-20s stall without progress
 _WALL_BATCH_MAX_ADDS = 15
 _WALL_MENU_SCROLL_STEPS = 8  # OCR positions polled: as-opened + 7 wheel nudges down the list
 _WALL_MENU_WHEEL_CLICKS = 2  # ~3-4 rows per nudge; the OCR band spans the whole popup so a nudge cannot jump the Wall row past it
@@ -87,8 +100,8 @@ _IDLE_RECHECK_SECONDS = 300  # while idling (storages full, nothing startable): 
 # Loot-tracker plausibility caps per snapshot interval (one battle): a raid tops out
 # well under these even with boosts — anything larger is an OCR misread that slipped
 # past the ≥0 filter (live repro: "+15.5M elixir" in one battle).
-_LOOT_DELTA_MAX_MAIN = 3000000
-_LOOT_DELTA_MAX_DARK = 50000
+_LOOT_DELTA_MAX_MAIN = 4500000
+_LOOT_DELTA_MAX_DARK = 60000
 _WALL_MENU_SCROLL_BASELINE: dict[str, tuple[int, int]] = {
     ASPECT_16_9: (1305, 605),
     ASPECT_16_10: (1305, 672) }
@@ -107,20 +120,58 @@ class Bot:
         self.running = False
         self._earthquake_method = EARTHQUAKE_METHOD_CURVE
         self._loot_totals = (0, 0, 0)
+        self._found_loot_totals = (0, 0, 0)
         self._loot_prev_resources = None
         self._advisor = None
         self._auto_upgrade_last_scan = 0
         self._loot_session_start_mono = 0
         self._loot_callback = None
+        self._found_loot_callback = None
+        self._trace_next_attack = False
+        self._trace_finished_callback = None
+        self._trace_started_for_session = False
+        self._tracker_callback = None
+        self._active_tracker = None
+        self._show_live_trackers = False
         self._suppress_loot_negative_error_once = False
+        self._stuck_brain = StuckScreenBrain(
+            self.window,
+            self.input,
+            self.vision,
+            self.config,
+            self.stop_event,
+            stuck_trigger_seconds = _STUCK_BRAIN_TRIGGER_SECONDS,
+        )
+
+    def _get_stuck_brain(self) -> StuckScreenBrain:
+        '''Return the lazy-safe StuckScreenBrain instance (even when Bot.__new__ is used in tests).'''
+        brain = getattr(self, '_stuck_brain', None)
+        if brain is None:
+            brain = StuckScreenBrain(
+                self.window,
+                self.input,
+                self.vision,
+                getattr(self, 'config', None),
+                self.stop_event,
+                stuck_trigger_seconds = _STUCK_BRAIN_TRIGGER_SECONDS,
+            )
+            self._stuck_brain = brain
+        return brain
+
+    def _mark_bot_progress(self) -> None:
+        self._get_stuck_brain().mark_progress()
 
     
-    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, earthquake_method = EARTHQUAKE_METHOD_CURVE, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, min_gold = 0, min_elixir = 0, min_dark_elixir = 0, max_next_skips = 50, battle_end_delay = 20, loot_match_condition = 'any', secondary_troop_template = '', secondary_troop_count = 12, two_star_mode = False, custom_strategy_data = None, **kwargs):
+    def start(self, method, run_time_minutes, star_bonus = False, status_callback = None, loot_callback = None, multi_run_players = None, ranked_fill = False, upgrade_walls = False, earthquake_method = EARTHQUAKE_METHOD_CURVE, builder_base = False, loot_prioritise = 'both', wall_upgrade_threshold = 0, auto_upgrade = MODE_OFF, reserve_builders = 1, state_callback = None, upgrade_order = None, min_gold = 0, min_elixir = 0, min_dark_elixir = 0, max_next_skips = 50, battle_end_delay = 20, loot_match_condition = 'any', secondary_troop_template = '', secondary_troop_count = 12, two_star_mode = False, custom_strategy_data = None, found_loot_callback = None, trace_next_attack = False, trace_finished_callback = None, **kwargs):
         '''Starts the bot loop. With ``multi_run_players``, runs a full session per enabled player.
         ``run_time_minutes <= 0`` (single Home Village runs only) means UNLIMITED — farm,
         upgrade and idle until the user stops the bot ("run until maxed").'''
         self._status_callback = status_callback
         self._loot_callback = loot_callback
+        self._found_loot_callback = found_loot_callback
+        self._trace_next_attack = bool(trace_next_attack)
+        self._trace_finished_callback = trace_finished_callback
+        self._trace_started_for_session = False
         self._state_callback = state_callback
         self._earthquake_method = earthquake_method
         self._custom_strategy_data = custom_strategy_data
@@ -136,8 +187,11 @@ class Bot:
             raise RuntimeError('Clash of Clans window not found. Please ensure the game is open.')
         self._reset_loot_session()
         self._emit_loot_update()
+        self._emit_found_loot_update()
         self.running = True
         self.stop_event.clear()
+        self.reset_inactivity_timer()
+        self._mark_bot_progress()
         unlimited = not star_bonus and multi_run_players is None and not builder_base and int(run_time_minutes or 0) <= 0
         duration = 900 if star_bonus else (0 if unlimited else max(1, int(run_time_minutes)) * 60)
         mr = multi_run_players is not None
@@ -163,6 +217,7 @@ class Bot:
         self._secondary_troop_template = str(secondary_troop_template or '').strip()
         self._secondary_troop_count = max(1, min(100, int(secondary_troop_count or 12)))
         logger.info(f'''Bot started. Method: {method}, Time: {'unlimited' if unlimited else f'{run_time_minutes}m'}, StarBonus: {star_bonus}, MultiRun: {mr}, RankedFill: {ranked_fill}, UpgradeWalls: {upgrade_walls}, WallThreshold: {self._wall_upgrade_threshold}, AutoUpgrade: {self._auto_upgrade_mode}, ReserveBuilders: {self._reserve_builders}, MinGold: {self._min_gold:,}, MinElixir: {self._min_elixir:,}, MinDE: {self._min_dark_elixir:,}, MaxSkips: {self._max_next_skips}, MatchMode: {self._loot_match_condition}, Delay: {self._battle_end_delay}s, Earthquake: {earthquake_method}, BuilderBase: {builder_base}, LootPrioritise: {loot_prioritise}, BBTwoStarMode: {self._bb_two_star_mode}''')
+        ActionLogger.get().emit("Bot started. Ready to farm.", detailed=False)
 
         try:
 
@@ -192,9 +247,38 @@ class Bot:
             logger.error(f'''Bot crashed: {e}''', exc_info = True)
             raise
         finally:
+            if getattr(self, '_trace_started_for_session', False) and get_attack_tracer().active:
+                self._finish_one_shot_trace(reason='session_stopped')
             self.running = False
             self._earthquake_method = EARTHQUAKE_METHOD_CURVE
             logger.info('Bot stopped.')
+            ActionLogger.get().emit("Bot stopped.", detailed=False)
+
+    def _finish_one_shot_trace(self, reason: str = 'attack_completed'):
+        '''Stop active 1-attack tracer, flush frames/events, and disarm one-shot setting.'''
+        tracer = get_attack_tracer()
+        out_dir = None
+        if tracer.active:
+            tracer.record_event('trace_finished', reason=reason)
+            out_dir = tracer.stop(wait=True)
+            if out_dir is not None:
+                logger.info('Attack trace saved to %s (%s)', out_dir, reason)
+        was_armed = bool(getattr(self, '_trace_next_attack', False) or getattr(self, '_trace_started_for_session', False))
+        self._trace_next_attack = False
+        try:
+            profile = load_profile_settings()
+            if getattr(profile, 'trace_next_attack', False):
+                profile.trace_next_attack = False
+                save_profile_settings(profile)
+        except Exception:
+            logger.warning('Failed to disarm trace_next_attack setting', exc_info=True)
+        cb_trace = getattr(self, '_trace_finished_callback', None)
+        if was_armed and cb_trace:
+            try:
+                cb_trace()
+            except Exception:
+                logger.warning('trace_finished_callback failed', exc_info=True)
+        return out_dir
 
     
     def stop(self):
@@ -206,6 +290,7 @@ class Bot:
     def _reset_loot_session(self):
         '''Reset counters for a new :meth:`start` — no disk persistence.'''
         self._loot_totals = (0, 0, 0)
+        self._found_loot_totals = (0, 0, 0)
         self._loot_prev_resources = None
         self._advisor = None
         self._auto_upgrade_last_scan = 0
@@ -223,6 +308,31 @@ class Bot:
         (g, el, de) = self._loot_totals
         elapsed = max(0, time.monotonic() - float(self._loot_session_start_mono))
         cb(g, el, de, elapsed)
+
+    def _emit_found_loot_update(self):
+        cb = getattr(self, '_found_loot_callback', None)
+        if not cb:
+            return None
+        (g, el, de) = getattr(self, '_found_loot_totals', (0, 0, 0))
+        cb(int(g), int(el), int(de))
+
+    def _record_found_loot(self, gold: int, elixir: int, de: int):
+        '''Accumulate plausibly-bounded loot offered on an accepted base and notify UI.'''
+        g = max(0, int(gold or 0))
+        e = max(0, int(elixir or 0))
+        d = max(0, int(de or 0))
+        if g > _LOOT_DELTA_MAX_MAIN:
+            g = 0
+        if e > _LOOT_DELTA_MAX_MAIN:
+            e = 0
+        if d > _LOOT_DELTA_MAX_DARK:
+            d = 0
+        (fg, fe, fd) = getattr(self, '_found_loot_totals', (0, 0, 0))
+        self._found_loot_totals = (fg + g, fe + e, fd + d)
+        self._emit_found_loot_update()
+        tracer = get_attack_tracer()
+        if tracer.active:
+            tracer.record_event('raid_loot_accepted', gold=g, elixir=e, de=d)
 
     
     def _loot_snapshot_before_attack(self):
@@ -553,7 +663,7 @@ deselect, which would eat the upcoming Attack click.'''
             self._update_config_size(frame)
             chip = parse_builder_chip(frame)
             reserve = getattr(self, '_reserve_builders', 1)
-            if chip is not None and chip[0] <= reserve and mode in (MODE_MAXER, MODE_RUSHER):
+            if chip is not None and chip[0] <= reserve and mode in LIVE_UPGRADE_MODES:
                 logger.info('Auto-upgrade (%s): all builders busy or reserved (%d/%d free, reserve=%d) — skipping popup scan',
                             mode, chip[0], chip[1], reserve)
                 self._emit_state(note = f'builders busy ({chip[0]}/{chip[1]} free, reserve {reserve})', builders = chip)
@@ -728,6 +838,7 @@ deselect, which would eat the upcoming Attack click.'''
             # The game disconnects after a few idle minutes — recovery clicks Reload
             # (after its own grace period) and walks back to the home screen.
             self._home_screen_recovery()
+            self._mark_bot_progress()
             state = self._read_state_stable()
             if state is None:
                 continue
@@ -746,6 +857,7 @@ deselect, which would eat the upcoming Attack click.'''
                 logger.info('Idle over: %d builder(s) free (%s)', free, state.summary())
                 break
         self._auto_upgrade_last_scan = 0  # resume with an immediate scan so the freed builder is used
+        self._mark_bot_progress()
         if cb:
             cb('Resuming — ' + state.summary())
         self._emit_village_state(state, 'farming')
@@ -871,6 +983,7 @@ deselect, which would eat the upcoming Attack click.'''
             search_region = self._search_region_for_template(frame, 'attack.png', None, None, 200)
             (ax, ay) = self.vision.find_template(frame, 'attack.png', region = search_region)
             if ax:
+                self._mark_bot_progress()
                 return (ax, ay)
             self._nudge_view_to_reveal_attack()
             if self.stop_event.wait(0.35):
@@ -882,14 +995,14 @@ deselect, which would eat the upcoming Attack click.'''
     
     def _run_loop(self, method_id, duration_seconds, star_bonus = False, ranked_fill = False, upgrade_walls = False):
         start_time = time.time()
-        if self.stop_event.wait(1):
+        if self.stop_event.wait(0.25):
             return None
         frame = self.window.screenshot()
         self._update_config_size(frame)
         empty_pt = self.config.get_point('empty')
-        self.input.click(pause = 0.2, *empty_pt)
+        self.input.click(pause = 0.12, *empty_pt)
         self.input.scroll(*self._scroll_point(), 20)
-        delay = random.uniform(0.1, 0.3)
+        delay = random.uniform(0.08, 0.2)
         if self.stop_event.wait(delay):
             return None
         if star_bonus and self._is_star_bonus_claimed():
@@ -899,27 +1012,62 @@ deselect, which would eat the upcoming Attack click.'''
         # ends the session; full storages park the loop in _maybe_idle instead.
         deadline = start_time + duration_seconds if duration_seconds else None
         battle_count = 0
-        # Initial settlement check via build button
-        self._bb_wait_for_build_button(timeout = 4.0)
+        # Initial settlement check only if Attack button is not already visible
+        already_home = False
+        cur_home = self.window.screenshot()
+        if cur_home is not None:
+            self._update_config_size(cur_home)
+            ax, _ = self.vision.find_template(cur_home, 'attack.png', region=VisionService.bottom_half_region(cur_home))
+            already_home = bool(ax)
+        if not already_home:
+            self._bb_wait_for_build_button(timeout = 2.0)
         if upgrade_walls:
             logger.info('Home Village: initial check for wall upgrades before battle loop')
             self._maybe_upgrade_walls(upgrade_walls, force = True)
         self._maybe_auto_upgrade(force = True)
         self._maybe_idle(deadline)
+        self._mark_bot_progress()
         cb = getattr(self, '_status_callback', None)
         troop_failures = 0
         while deadline is None or time.time() < deadline:
             self._check_stop()
+            if self._get_stuck_brain().is_stuck():
+                logger.info('Home Village: %.0fs without progress — checking stuck-screen brain', self._get_stuck_brain().elapsed_without_progress())
+                self._recover_stuck_screen()
+            tracer = get_attack_tracer()
+            trace_this_raid = (
+                bool(getattr(self, '_trace_next_attack', False))
+                and not bool(getattr(self, '_trace_started_for_session', False))
+            )
+            if trace_this_raid:
+                self._trace_started_for_session = True
+                tracer.start(label='home_village_attack')
+                tracer.set_phase('home_matchmaking')
             self._in_battle = True
             try:
                 outcome = self._find_match_and_attack(method_id, ranked_fill)
             finally:
                 self._in_battle = False
                 self.reset_inactivity_timer()
+            if tracer.active:
+                tracer.set_phase('home_return_home')
             self._return_home()
+            if tracer.active:
+                tracer.set_phase('home_recovery')
             self._home_screen_recovery()
+            if outcome != 'troop':
+                # Snapshot post-battle HUD immediately upon returning home (before walls/upgrades spend loot)
+                if tracer.active:
+                    tracer.set_phase('post_battle_loot')
+                self._loot_snapshot_before_attack()
+            if trace_this_raid:
+                self._finish_one_shot_trace(
+                    reason='attack_completed' if outcome != 'troop' else 'troop_incomplete'
+                )
             if outcome == 'ranked_limit':
                 return None
+            if outcome is None:
+                self._mark_bot_progress()
             if outcome == 'troop':
                 troop_failures += 1
                 if troop_failures >= _TROOP_FAILURE_LIMIT:
@@ -1029,6 +1177,15 @@ until nothing recognizable is left, then taps empty space and resets the view.''
                 break
             if self.stop_event.wait(1.5):
                 return None
+        frame = self.window.screenshot()
+        if frame is not None:
+            self._update_config_size(frame)
+            if self.vision.find_template(frame, 'attack.png')[0] or self.vision.find_template(frame, 'buildbtn.png')[0]:
+                self._mark_bot_progress()
+                return None
+        cb = getattr(self, '_status_callback', None)
+        if self._get_stuck_brain().recover(max_steps = 8, status_callback = cb):
+            return None
         empty_pt = self.config.get_point('empty')
         self.input.click(pause = 0.2, *empty_pt)
         self.input.scroll(*self._scroll_point(), 20)
@@ -1064,6 +1221,9 @@ end battle (2-star / gold / elixir / natural) → Return Home.'''
 
         while time.time() - start_time < duration_seconds:
             self._check_stop()
+            if self._get_stuck_brain().is_stuck():
+                logger.info('Builder Base: %.0fs without progress — checking stuck-screen brain', self._get_stuck_brain().elapsed_without_progress())
+                self._recover_stuck_screen()
             self.input.scroll(*self._scroll_point(), 20)
             if self.stop_event.wait(random.uniform(0.1, 0.25)):
                 return None
@@ -1072,6 +1232,7 @@ end battle (2-star / gold / elixir / natural) → Return Home.'''
                 logger.warning('Builder Base: attack.png not found — running recovery')
                 self._recover_stuck_screen()
                 continue
+            self._mark_bot_progress()
             self.input.click(ax, ay, pause = 0.15)
             (fx, fy) = self._wait_for_image('findnow.png', timeout = 10)
             if not fx:
@@ -1123,38 +1284,44 @@ end battle (2-star / gold / elixir / natural) → Return Home.'''
             # so retry with fresh screenshots for a few seconds before giving up.
             deployed = False
             deploy_deadline = time.time() + 14
-            while True:
-                if self._deploy_bb_troops(frame):
-                    deployed = True
-                    break
-                if time.time() >= deploy_deadline:
-                    break
-                if self.stop_event.wait(0.5):
-                    return None
-                frame = self.window.screenshot()
-                if frame is None:
+            bb_tracker = None
+            if getattr(self, '_show_live_trackers', False):
+                bb_tracker = self._start_unit_tracker(frame)
+            try:
+                while True:
+                    if self._deploy_bb_troops(frame):
+                        deployed = True
+                        break
+                    if time.time() >= deploy_deadline:
+                        break
+                    if self.stop_event.wait(0.5):
+                        return None
+                    frame = self.window.screenshot()
+                    if frame is None:
+                        continue
+                    self._update_config_size(frame)
+                if not deployed:
+                    _t = getattr(self, '_bb_troop_template', 'babydragon.png')
+                    logger.warning('Builder Base: %s still not visible after 14s — deploy failed; ending battle', _t)
+                    if frame is not None:
+                        self._save_template_miss_snapshot(frame, _t, VisionService.bottom_half_region(frame))
+                    if self._loot_prioritise == 'elixir':
+                        self._bb_surrender_and_return_home()
+                    else:
+                        self._bb_end_battle_and_return_home()
+                    self._in_battle = False
+                    self.reset_inactivity_timer()
                     continue
-                self._update_config_size(frame)
-            if not deployed:
-                _t = getattr(self, '_bb_troop_template', 'babydragon.png')
-                logger.warning('Builder Base: %s still not visible after 14s — deploy failed; ending battle', _t)
-                if frame is not None:
-                    self._save_template_miss_snapshot(frame, _t, VisionService.bottom_half_region(frame))
-                if self._loot_prioritise == 'elixir':
+                if getattr(self, '_bb_two_star_mode', False):
+                    self._bb_two_star_end_battle_and_return_home()
+                elif self._loot_prioritise == 'elixir':
                     self._bb_surrender_and_return_home()
+                elif self._loot_prioritise == 'gold':
+                    self._bb_gold_prioritise_end_battle_and_return_home()
                 else:
                     self._bb_end_battle_and_return_home()
-                self._in_battle = False
-                self.reset_inactivity_timer()
-                continue
-            if getattr(self, '_bb_two_star_mode', False):
-                self._bb_two_star_end_battle_and_return_home()
-            elif self._loot_prioritise == 'elixir':
-                self._bb_surrender_and_return_home()
-            elif self._loot_prioritise == 'gold':
-                self._bb_gold_prioritise_end_battle_and_return_home()
-            else:
-                self._bb_end_battle_and_return_home()
+            finally:
+                self._stop_unit_tracker(bb_tracker)
             self._in_battle = False
             self.reset_inactivity_timer()
             battle_count += 1
@@ -1282,48 +1449,20 @@ end battle (2-star / gold / elixir / natural) → Return Home.'''
         return True
 
     def _bb_human_camera_nudge(self, frame):
-        '''Before deploying: pause like a person would, zoom in at a few random off-centre spots,
-look around, then zoom back out to the full deploy view. Returns False if the bot was stopped.'''
+        '''Before deploying: drift slightly off-center, ensure full zoom-out so perimeter
+coordinates align, and let the battle frame settle briefly. Returns False if stopped.'''
         (h, w) = frame.shape[:2]
         cx, cy = w // 2, h // 2
-        if self.stop_event.wait(random.uniform(0.5, 1.6)):
-            return False
         cur = getattr(self, '_cursor_xy', (cx, cy))
-        total_in = 0
-        for _ in range(random.choice(_BB_CAMERA_LOOKS)):
-            # Off-centre point inside the map area (stay above the troop bar and below the HUD).
-            for _try in range(10):
-                px = random.randint(int(w * 0.15), int(w * 0.85))
-                py = random.randint(int(h * 0.2), int(h * 0.66))
-                if abs(px - cx) > w * 0.12 or abs(py - cy) > h * 0.1:
-                    break
-            if not self._human_cursor_move(cur[0], cur[1], px, py):
-                return False
-            cur = (px, py)
-            if self.stop_event.wait(random.uniform(0.1, 0.35)):
-                return False
-            n = random.randint(*_BB_CAMERA_ZOOM_IN)
-            self.input.scroll(px, py, n, upward = True)
-            total_in += n
-            if self.stop_event.wait(random.uniform(0.5, 1.5)):  # "looking" at the base
-                return False
-        # Drift back toward the middle (not exactly the centre), then zoom all the way out.
-        rx = cx + random.randint(-int(w * 0.04), int(w * 0.04))
-        ry = cy + random.randint(-int(h * 0.04), int(h * 0.04))
+        rx = cx + random.randint(-int(w * 0.06), int(w * 0.06))
+        ry = cy + random.randint(-int(h * 0.06), int(h * 0.06))
         if not self._human_cursor_move(cur[0], cur[1], rx, ry):
             return False
         self._cursor_xy = (rx, ry)
-        if self.stop_event.wait(random.uniform(0.2, 0.5)):
+        if self.stop_event.wait(random.uniform(0.08, 0.18)):
             return False
-        # Original nudge was 4 notches out; zoom-out is clamped at the minimum, so the extra
-        # margin guarantees we finish in the same fully zoomed-out framing the deploy points expect.
-        out_total = total_in + 4 + _BB_CAMERA_OUT_MARGIN
-        first = random.randint(1, max(1, out_total - 1))
-        self.input.scroll(rx, ry, first)
-        if self.stop_event.wait(random.uniform(0.15, 0.4)):
-            return False
-        self.input.scroll(rx, ry, out_total - first)
-        return not self.stop_event.wait(random.uniform(0.4, 0.9))  # let the zoom animation settle
+        self.input.scroll(rx, ry, random.randint(6, 8))
+        return not self.stop_event.wait(random.uniform(0.18, 0.35))
 
     def _save_template_miss_snapshot(self, frame, template_name, region = None):
         '''Diagnostics: when a template the bot expected is missing, log its best score and save the
@@ -1338,33 +1477,105 @@ exact frame the bot saw, so you can compare it to what the template was cut from
         except Exception as e:
             logger.warning('Template miss snapshot failed: %s', e)
 
+    @staticmethod
+    def _filter_active_bb_slot_centers(frame, raw_centers, strategy):
+        '''Sort, deduplicate, and exclude greyed-out/off-bar matches left-to-right.'''
+        if not raw_centers or frame is None or frame.size == 0:
+            return []
+        (fh, fw) = frame.shape[:2]
+        bar_y_floor = int(fh * 0.78)
+        bar_candidates = [pt for pt in raw_centers if pt[1] >= bar_y_floor]
+        pool = bar_candidates if bar_candidates else list(raw_centers)
+
+        active = [
+            (int(cx), int(cy))
+            for (cx, cy) in pool
+            if not strategy._is_card_greyed_out(frame, cx, cy)
+        ]
+        if not active:
+            return []
+
+        active.sort(key = lambda pt: (pt[0], pt[1]))
+        min_dx = max(18, int(fw * 0.018))
+        deduped = []
+        for cx, cy in active:
+            if deduped and abs(cx - deduped[-1][0]) < min_dx and abs(cy - deduped[-1][1]) < min_dx:
+                continue
+            deduped.append((cx, cy))
+        return deduped
+
+    @staticmethod
+    def _build_bb_random_deploy_points(strategy, frame, drop_count):
+        '''Generate randomized, well-spread battlefield perimeter drop coordinates safely above the troop bar.'''
+        if drop_count <= 0:
+            return []
+        (fh, fw) = frame.shape[:2]
+        min_x = 30
+        max_x = max(min_x + 1, fw - 30)
+        min_y = max(45, int(fh * 0.08))
+        max_y = max(min_y + 1, int(fh * 0.75))
+
+        pts = list(strategy._even_diamond_top_perimeter_points(
+            frame,
+            drop_count,
+            deviation_frac = 0.25,
+            reserve_top_corner_slot = True,
+        ))
+        while len(pts) < drop_count:
+            pts.append(strategy._random_diamond_perimeter_point(frame))
+
+        jitter_px = max(6, int(round(12 * (fw / max(1, strategy.config.ref_width)))))
+        randomized = []
+        for px, py in pts[:drop_count]:
+            rx = max(min_x, min(max_x, int(px) + random.randint(-jitter_px, jitter_px)))
+            ry = max(min_y, min(max_y, int(py) + random.randint(-jitter_px, jitter_px)))
+            randomized.append((rx, ry))
+
+        random.shuffle(randomized)
+        return randomized
+
     def _deploy_bb_troops(self, frame):
-        """Find all Builder Base troop icons (e.g. Baby Dragon, Night Witch), deploy on diamond edges."""
+        '''Select ONE Builder Base troop card once and rapidly deploy all matching slots on random perimeter points.
+
+        Clash of Clans Builder Base automatically highlights the next identical troop card once the
+        current slot is deployed, so tapping the bar repeatedly is unnecessary and error-prone.'''
         self._is_deploying = True
         try:
+            self._update_config_size(frame)
             strategy = AttackStrategy(self.input, self.vision, self.config, self.stop_event)
             roi = VisionService.bottom_half_region(frame)
             _tmpl = getattr(self, '_bb_troop_template', 'babydragon.png')
             centers = VisionService.find_all_template_centers(frame, _tmpl, threshold = 0.70, region = roi, max_matches = 12, suppress_pad_frac = _BB_TEMPLATE_SUPPRESS_PAD)
             if not centers:
                 centers = VisionService.find_all_template_centers(frame, _tmpl, threshold = 0.63, region = roi, max_matches = 12, suppress_pad_frac = _BB_TEMPLATE_SUPPRESS_PAD)
-            if not centers:
+            active_centers = self._filter_active_bb_slot_centers(frame, centers, strategy)
+            if not active_centers:
                 return False
-            deploy_count = len(centers)
-            points = strategy._even_diamond_top_perimeter_points(frame, deploy_count, reserve_top_corner_slot = True)
 
-            # Select each camp slot individually and deploy its unit
-            for i in range(deploy_count):
+            # Click ONLY the first matching troop slot once; CoC auto-selects each subsequent camp of that troop.
+            first_x, first_y = active_centers[0]
+            (fh, fw) = frame.shape[:2]
+            tap_x = max(10, min(fw - 10, first_x + random.randint(-3, 3)))
+            tap_y = max(10, min(fh - 10, first_y + random.randint(-3, 3)))
+            self.input.click_at(tap_x, tap_y, rand = False)
+            if self.stop_event.wait(random.uniform(0.08, 0.14)):
+                return True
+
+            units_per_slot = _BB_UNITS_PER_SLOT.get(_tmpl, 1)
+            drop_count = len(active_centers) * units_per_slot
+            deploy_points = self._build_bb_random_deploy_points(strategy, frame, drop_count)
+
+            bb_tracker = getattr(self, '_active_tracker', None)
+            for px, py in deploy_points:
                 self._check_stop()
-                cx, cy = centers[i]
-                self.input.click(cx, cy, pause = 0.2, rand = False)
-                if self.stop_event.wait(0.1):
+                self.input.click_at(px, py, rand = False)
+                if bb_tracker is not None:
+                    try:
+                        bb_tracker.register_drop(px, py, kind='troop', label=_tmpl)
+                    except Exception:
+                        pass
+                if self.stop_event.wait(random.uniform(0.045, 0.09)):
                     return True
-                if i < len(points):
-                    px, py = points[i]
-                else:
-                    px, py = strategy._random_diamond_perimeter_point(frame)
-                self.input.click(px, py, pause = 0.2, rand = False)
 
             self._deploy_bb_battle_or_flying_machine(strategy)
             return True
@@ -1391,11 +1602,23 @@ exact frame the bot saw, so you can compare it to what the template was cut from
         if not tx:
             logger.debug('Builder Base: %s / %s not found on troop bar', _BB_BATTLE_MACHINE_TEMPLATE, _BB_FLYING_MACHINE_TEMPLATE)
             return None
-        (px, py) = strategy._random_diamond_perimeter_point(frame)
-        self.input.click(tx, ty, pause = 0.25, rand = False)
-        if self.stop_event.wait(0.15):
+        if strategy._is_card_greyed_out(frame, tx, ty):
+            logger.debug('Builder Base: machine icon at (%d, %d) is greyed out — skipping', tx, ty)
             return None
-        self.input.click(px, py, pause = 0.25, rand = False)
+        (fh, fw) = frame.shape[:2]
+        (px, py) = strategy._random_diamond_perimeter_point(frame)
+        py = min(py, max(60, int(fh * 0.76)))
+        self.input.click_at(max(10, min(fw - 10, tx + random.randint(-3, 3))), max(10, min(fh - 10, ty + random.randint(-3, 3))), rand = False)
+        if self.stop_event.wait(random.uniform(0.08, 0.13)):
+            return None
+        self.input.click_at(px, py, rand = False)
+        bb_tracker = getattr(self, '_active_tracker', None)
+        if bb_tracker is not None:
+            try:
+                bb_tracker.register_drop(px, py, kind='hero', label='Machine')
+            except Exception:
+                pass
+        self.stop_event.wait(random.uniform(0.06, 0.11))
 
     
     def _bb_end_battle_and_return_home(self):
@@ -1955,7 +2178,7 @@ nothing at all). As long as a Wall row is still in the panel, that row is the an
         '''Wheel down inside the Build panel (the list scrolls on the right).'''
         (h, w) = frame.shape[:2]
         clicks = _HV_WALL_PANEL_WHEEL_CLICKS if village == 'home' else _BB_WALL_PANEL_WHEEL_CLICKS
-        self.input.scroll(int(w * 0.86), int(h * 0.55), clicks)
+        self.input.scroll(int(w * 0.86), int(h * 0.55), clicks, kind = 'list')
 
     
     def _bb_wait_for_build_button(self, timeout = 4.0):
@@ -2580,8 +2803,19 @@ old hammer clicks used to leave behind has no Okay at all.'''
             self._recover_stuck_screen()
 
     
+    def _start_unit_tracker(self, frame, diamond_corners=None):
+        """No-op tracker starter (troop tracking feature removed)."""
+        return None
+
+    def _stop_unit_tracker(self, tracker=None, strategy=None):
+        """No-op tracker stopper (troop tracking feature removed)."""
+        if strategy is not None:
+            strategy.unit_tracker = None
+        self._active_tracker = None
+
     def _find_match_and_attack(self, method_id, ranked_fill = False):
         """One attack cycle. Returns ``'ranked_limit'`` (stop now), ``'troop'`` (troops missing — retry later), or None."""
+        ActionLogger.get().emit("Searching for enemy village...", detailed=False)
         battle_template = 'rankedbattle.png' if ranked_fill else 'farmbattle.png'
         (fx, fy) = self._find_template_once(battle_template)
         if fx:
@@ -2609,6 +2843,8 @@ old hammer clicks used to leave behind has no Okay at all.'''
                 if cb:
                     cb(msg)
                 return 'ranked_limit'
+            logger.warning('Attack: %s not found — running recovery', battle_template)
+            self._recover_stuck_screen()
             return None
         self.input.click(fx, fy, pause = 0.1)
         # A single tap here is unreliable: event popups (Card Hunt etc.) or a still-animating
@@ -2627,6 +2863,10 @@ old hammer clicks used to leave behind has no Okay at all.'''
             (a2x, a2y) = self._wait_for_image('attack2.png', timeout = 5, error = False)
         if not a2x:
             (a2x, a2y) = self._wait_for_image('attack2.png')
+        if not a2x:
+            logger.warning('Attack: attack2.png not found — running recovery')
+            self._recover_stuck_screen()
+            return None
         if method_id == 3 and not self._ensure_valkyrie_army_from_recipes():
             # Attack anyway with whatever is trained — a partial Valkyrie army still loots, and
             # bailing out here would leave the Find a Match screen open with nothing to recover it.
@@ -2647,10 +2887,14 @@ old hammer clicks used to leave behind has no Okay at all.'''
         max_skips = getattr(self, '_max_next_skips', 50)
         cb = getattr(self, '_status_callback', None)
         has_loot_filter = not ranked_fill and (getattr(self, '_min_gold', 0) > 0 or getattr(self, '_min_elixir', 0) > 0 or getattr(self, '_min_dark_elixir', 0) > 0)
+        tracer = get_attack_tracer()
+        if tracer.active:
+            tracer.set_phase('home_loot_scan')
 
         # Wait for matchmaking clouds after confirming attack
         self._bb_wait_for_search_clouds(village_name = 'Home Village')
 
+        accepted_loot = (0, 0, 0)
         while True:
             self._wait_for_any_image(('surrender.png', 'endbattle.png'), timeout = 30)
             # Ensure any lingering or transition clouds are completely gone before OCR reads the HUD
@@ -2666,11 +2910,14 @@ old hammer clicks used to leave behind has no Okay at all.'''
                 return None
             
             gold, elixir, de = self.loot_ocr.read_battle_loot(frame)
+            accepted_loot = (gold, elixir, de)
+            ActionLogger.get().emit(f"Base loot: {gold:,} Gold, {elixir:,} Elixir, {de:,} DE", detailed=True)
             logger.info(f"Raid loot found: Gold={gold:,}, Elixir={elixir:,}, DE={de:,} (Target: G>={getattr(self, '_min_gold', 0):,}, E>={getattr(self, '_min_elixir', 0):,}, DE>={getattr(self, '_min_dark_elixir', 0):,})")
             if cb:
                 cb(f"Loot: G {gold:,} | E {elixir:,} | DE {de:,}")
             
             if not has_loot_filter:
+                ActionLogger.get().emit(f"Target accepted! Gold: {gold:,} | Elixir: {elixir:,} | DE: {de:,}", detailed=False)
                 break
             
             meets_gold = (gold >= self._min_gold) if self._min_gold > 0 else False
@@ -2685,11 +2932,13 @@ old hammer clicks used to leave behind has no Okay at all.'''
             
             if meets_loot or huge_loot:
                 logger.info(f"Target accepted! Gold={gold:,}, Elixir={elixir:,}, DE={de:,}")
+                ActionLogger.get().emit(f"Target accepted! Gold: {gold:,} | Elixir: {elixir:,} | DE: {de:,}", detailed=False)
                 if cb:
                     cb(f"Target found: G {gold:,} | E {elixir:,}")
                 break
             
             skips += 1
+            ActionLogger.get().emit(f"Skipping base #{skips} (Loot below target). Searching next...", detailed=True)
             if skips >= max_skips:
                 logger.warning(f"Reached max Next skips limit ({max_skips}). Attacking current base.")
                 if cb:
@@ -2704,11 +2953,17 @@ old hammer clicks used to leave behind has no Okay at all.'''
             next_x = int(0.9135 * w_f)
             next_y = int(0.7185 * h_f)
             self.input.click(next_x, next_y, pause = 0.2)
+            if tracer.active:
+                tracer.record_event('next_skip', skip_index=skips, gold=gold, elixir=elixir, de=de)
             
             if self.stop_event.wait(0.8):
                 return None
             # Wait for search clouds generated by Next skip to clear before looping
             self._bb_wait_for_search_clouds(village_name = 'Home Village')
+
+        self._record_found_loot(*accepted_loot)
+        if tracer.active:
+            tracer.set_phase('home_deploy', note=f'method={method_id}')
 
         frame = self.window.screenshot()
         if frame is None:
@@ -2731,39 +2986,33 @@ old hammer clicks used to leave behind has no Okay at all.'''
         self._update_config_size(frame)
         strategy = self._get_strategy(method_id)
         strategy.event_handler = self._battle_rewards
-        self._is_deploying = True
+
+        diamond_corners = [self.config.get_point(k) for k in ('left', 'top', 'right', 'bottom')]
+        tracker = self._start_unit_tracker(frame, diamond_corners=diamond_corners)
+        strategy.unit_tracker = tracker
+
         try:
-            result = strategy.execute(frame, self.stop_event)
+            self._is_deploying = True
+            ActionLogger.get().emit("Starting attack deployment", detailed=False)
+            try:
+                result = strategy.execute(frame, self.stop_event)
+            finally:
+                self._is_deploying = False
+                self.reset_inactivity_timer()
+            ActionLogger.get().emit("All troops deployed. Waiting for battle to conclude...", detailed=False)
+            ActionLogger.get().emit_completed("troop deployment")
+            if tracer.active:
+                tracer.set_phase('home_battle_wait')
+            self._wait_for_battle_end(
+                is_sneaky = method_id == 1,
+                strategy = None if result is False else strategy,
+            )
+            return 'troop' if result is False else None
         finally:
-            self._is_deploying = False
-            self.reset_inactivity_timer()
-        self._wait_for_battle_end(is_sneaky = method_id == 1)
-        return 'troop' if result is False else None
+            self._stop_unit_tracker(tracker, strategy)
 
     
-    def _install_spell_alias(self):
-        '''Extras -> "Rage Spell" toggle. The strategies look the spell up as earthquake.png; when rage is on,
-every lookup of earthquake.png is answered with rage.png instead. Read live, so the toggle applies per run.'''
-        if getattr(self, '_spell_alias_installed', False):
-            return
-        orig = self.vision.find_template
-        bot = self
-
-        def aliased(frame, template_name, *args, **kwargs):
-            if template_name == 'earthquake.png' and getattr(bot, '_rage_spell', False):
-                if get_template_path('rage.png').is_file():
-                    template_name = 'rage.png'
-                elif not getattr(bot, '_rage_missing_warned', False):
-                    bot._rage_missing_warned = True
-                    logger.warning('Rage Spell is ON but templates/<aspect>/rage.png does not exist - using earthquake.png. Run: python tools/make_template.py rage.png')
-            return orig(frame, template_name, *args, **kwargs)
-
-        self.vision.find_template = aliased
-        self._spell_alias_installed = True
-
     def _get_strategy(self, method_id):
-        rage = getattr(self, '_rage_spell', False)
-        self._install_spell_alias()
         cb = getattr(self, '_status_callback', None)
         eq = getattr(self, '_earthquake_method', EARTHQUAKE_METHOD_CURVE)
         secondary = getattr(self, '_secondary_troop_template', '')
@@ -2772,20 +3021,38 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
 
         if custom_data:
             from app.core.strategies import CustomArmyStrategy
-            return CustomArmyStrategy(self.input, self.vision, self.config, self.stop_event, custom_data, status_callback = cb, earthquake_method = eq, rage_spell = getattr(self, '_rage_spell', False))
+            return CustomArmyStrategy(self.input, self.vision, self.config, self.stop_event, custom_data, status_callback = cb, earthquake_method = eq)
 
         if method_id == 1:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count, rage_spell = rage)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count)
         if method_id == 2:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', 3.1, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count, rage_spell = rage)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'superminion', 3.1, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count)
         if method_id == 3:
-            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 5.5, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count, rage_spell = rage)
+            return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'valkyrie', 5.5, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count)
         if method_id == 4:
-            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count, rage_spell = rage)
-        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count, rage_spell = rage)
+            return EdragStrategy(self.input, self.vision, self.config, self.stop_event, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count)
+        return TroopSpamStrategy(self.input, self.vision, self.config, self.stop_event, 'sneaky', 15, status_callback = cb, earthquake_method = eq, secondary_template = secondary, secondary_count = secondary_count)
 
     
-    def _wait_for_battle_over(self, timeout = _MANUAL_BATTLE_WAIT_SECONDS):
+    def _run_delayed_recheck_if_due(self, strategy):
+        '''Invoke the strategy's 30-second additional troop check once due while battle is active.'''
+        if strategy is None:
+            return False
+        if getattr(strategy, '_delayed_recheck_done', False):
+            return False
+        done_at = getattr(strategy, '_initial_deploy_done_at', None)
+        delay = float(getattr(strategy, '_additional_recheck_delay', 30.0))
+        if done_at is None or (time.time() - done_at) < delay:
+            return False
+        cb = getattr(self, '_status_callback', None)
+        self._is_deploying = True
+        try:
+            return bool(strategy.maybe_run_delayed_recheck(self.stop_event, status_callback = cb))
+        finally:
+            self._is_deploying = False
+            self.reset_inactivity_timer()
+
+    def _wait_for_battle_over(self, timeout = _MANUAL_BATTLE_WAIT_SECONDS, strategy = None):
         '''Hands-off wait: no End Battle / Surrender taps. Returns once neither button has been on screen for ~1.5s.'''
         start = time.time()
         gone_since = None
@@ -2801,6 +3068,7 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
             (sx, sy) = self.vision.find_template(frame, 'surrender.png')
             if ex or sx:
                 gone_since = None
+                self._run_delayed_recheck_if_due(strategy)
             elif gone_since is None:
                 gone_since = time.time()
             elif time.time() - gone_since >= 1.5:
@@ -2809,12 +3077,30 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
                 return None
         logger.warning('Battle still live after %ds — giving up the wait (auto-end is off)', timeout)
 
-    
-    def _wait_for_battle_end(self, is_sneaky):
+    def _wait_for_endbattle_with_recheck(self, strategy, timeout = 60):
+        '''Wait up to ``timeout``s for endbattle.png while triggering the 30s troop check on schedule.'''
+        if strategy is None:
+            return self._wait_for_image('endbattle.png', timeout = timeout, error = False)
+        deadline = time.time() + timeout
+        done_at = getattr(strategy, '_initial_deploy_done_at', None)
+        delay = float(getattr(strategy, '_additional_recheck_delay', 30.0))
+        if done_at is not None and not getattr(strategy, '_delayed_recheck_done', False):
+            due_in = (done_at + delay) - time.time()
+            if 0 < due_in < timeout:
+                (bx, by) = self._wait_for_image('endbattle.png', timeout = due_in, error = False)
+                if bx:
+                    return (bx, by)
+        self._run_delayed_recheck_if_due(strategy)
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return (None, None)
+        return self._wait_for_image('endbattle.png', timeout = remaining, error = False)
+
+    def _wait_for_battle_end(self, is_sneaky, strategy = None):
         # Extras -> "3 Star" toggle: ON = hands-off, let the battle finish (3 stars / timer);
         # OFF = the original flow below (ends the battle itself after the loot delay).
         if getattr(self, '_three_star_mode', True):
-            self._wait_for_battle_over()
+            self._wait_for_battle_over(strategy = strategy)
             return None
         if is_sneaky:
             if self.stop_event.wait(3):
@@ -2830,7 +3116,7 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
             return None
 
         delay = getattr(self, '_battle_end_delay', 20)
-        (bx, by) = self._wait_for_image('endbattle.png', timeout = 60, error = False)
+        (bx, by) = self._wait_for_endbattle_with_recheck(strategy, timeout = 60)
         if bx:
             if delay > 0:
                 logger.info(f"1 Star / End Battle active. Waiting {delay}s for troops to clean up additional loot...")
@@ -2848,6 +3134,7 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
                         if ox:
                             logger.info("Battle naturally finished during post-1-star delay.")
                             return None
+                    self._run_delayed_recheck_if_due(strategy)
 
                 frame = self.window.screenshot()
                 if frame is not None:
@@ -2865,21 +3152,77 @@ every lookup of earthquake.png is answered with rage.png instead. Read live, so 
 
     
     def _return_home(self):
-        '''Dismiss Okay if present, then wait for ``returnhome.png`` (+ ``returnhome2.png`` on 16:10) or ``chestclaim.png`` (mutually exclusive).'''
-        (ox, oy) = self._wait_for_image('okay.png', timeout = 10)
-        if ox:
-            self.input.click(ox, oy, pause = 0.1)
-        (kind, hx, hy) = self._wait_for_return_home_or_chest_claim(timeout = 10)
-        if kind == 'return' and hx:
-            self.input.click(hx, hy, pause = 0.1)
-            return ox is not None
-        if kind == 'chest' and hx:
-            logger.info('Post-battle UI: chestclaim.png (replacing return home); running chest flow')
-            self.input.click(hx, hy, pause = 0.2)
-            if self.stop_event.wait(0.35):
-                return ox is not None
-            self._tap_empty_until_chest_continue()
-        return ox is not None
+        '''Poll simultaneously for Okay / Return Home / Chest Claim, then wait briefly until back on Home Village.'''
+        ActionLogger.get().emit("Battle finished. Returning home...", detailed=False)
+        deadline = time.monotonic() + 14.0
+        saw_okay = False
+        while time.monotonic() < deadline:
+            self._check_stop()
+            frame = self.window.screenshot()
+            if frame is None:
+                if self.stop_event.wait(0.35):
+                    return saw_okay
+                continue
+            self._update_config_size(frame)
+            if self._battle_rewards.handle(frame):
+                continue
+
+            (ox, oy) = self.vision.find_template(frame, 'okay.png')
+            if ox:
+                saw_okay = True
+                self.input.click(ox, oy, pause = 0.12)
+                if self.stop_event.wait(0.2):
+                    return saw_okay
+                continue
+
+            returnhome_tpls = ('returnhome.png', 'returnhome2.png') if self.config.aspect_key == ASPECT_16_10 else ('returnhome.png',)
+            rx, ry = None, None
+            for tpl in returnhome_tpls:
+                (rx, ry) = self.vision.find_template(frame, tpl)
+                if rx:
+                    break
+            if rx:
+                self.input.click(rx, ry, pause = 0.1)
+                self._wait_for_home_transition_after_return(returnhome_tpls)
+                return saw_okay
+
+            (cx, cy) = self.vision.find_template(frame, 'chestclaim.png')
+            if cx:
+                logger.info('Post-battle UI: chestclaim.png (replacing return home); running chest flow')
+                self.input.click(cx, cy, pause = 0.2)
+                if self.stop_event.wait(0.35):
+                    return saw_okay
+                self._tap_empty_until_chest_continue()
+                return saw_okay
+
+            if self.stop_event.wait(0.2):
+                return saw_okay
+        logger.warning('Timeout waiting for okay.png / returnhome.png / chestclaim.png')
+        return saw_okay
+
+    def _wait_for_home_transition_after_return(self, returnhome_tpls, timeout: float = 2.4) -> None:
+        '''Wait briefly after clicking Return Home so fading Victory UI does not get double-clicked in recovery.'''
+        if self.stop_event.wait(0.45):
+            return
+        deadline = time.monotonic() + max(0.2, float(timeout) - 0.45)
+        while time.monotonic() < deadline:
+            self._check_stop()
+            frame = self.window.screenshot()
+            if frame is None:
+                return
+            self._update_config_size(frame)
+            (ax, _) = self.vision.find_template(frame, 'attack.png', region=VisionService.bottom_half_region(frame))
+            if ax:
+                ActionLogger.get().emit("Returned home safely.", detailed=False)
+                ActionLogger.get().emit_completed("return home sequence")
+                return
+            still_return = any(self.vision.find_template(frame, tpl)[0] for tpl in returnhome_tpls)
+            if not still_return:
+                if self.stop_event.wait(0.25):
+                    return
+                return
+            if self.stop_event.wait(0.18):
+                return
 
     
     def _wait_for_return_home_or_chest_claim(self, timeout = 10):
@@ -2981,6 +3324,7 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
     
     def _home_screen_recovery(self):
         '''Ensures we are back at home screen. Escapes popups, stray screens, live battles, and end screens.'''
+        recovery_start = time.monotonic()
         next_capital_scan = 0.0
         for _ in range(20):
             self._check_stop()
@@ -3002,13 +3346,14 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
             (hx, hy) = self.vision.find_template(frame, 'attack.png', region = VisionService.bottom_half_region(frame))
             if hx or self._home_village_dark_elixir_visible(frame):
                 self._reload_first_seen = None
+                self._mark_bot_progress()
                 return None
             now = time.monotonic()
             if now >= next_capital_scan:
                 next_capital_scan = now + 1.5
                 (chx, chy) = self._find_capital_return_home_button(frame)
                 if chx:
-                    logger.info('Recovery: Capital screen detected â€” clicking Return Home')
+                    logger.info('Recovery: Capital screen detected — clicking Return Home')
                     self.input.click(chx, chy, pause = 0.3)
                     if self.stop_event.wait(0.5):
                         return None
@@ -3044,8 +3389,20 @@ Returns (``"return"`` | ``"chest"``, x, y) or (None, None, None) on timeout.
                     if self.stop_event.wait(2):
                         return None
                     continue
+            if (
+                getattr(self, '_reload_first_seen', None) is None
+                and (time.monotonic() - recovery_start) >= 10.0
+            ):
+                cb = getattr(self, '_status_callback', None)
+                if self._get_stuck_brain().recover(max_steps = 6, status_callback = cb):
+                    self._reload_first_seen = None
+                    return None
             if not self.stop_event.wait(0.4):
                 continue
+        if getattr(self, '_reload_first_seen', None) is None:
+            cb = getattr(self, '_status_callback', None)
+            if self._get_stuck_brain().recover(max_steps = 6, status_callback = cb):
+                self._reload_first_seen = None
         return None
 
     def _find_capital_return_home_button(self, frame):
@@ -3576,12 +3933,16 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
     def _find_template_once(self, template, region = None, y_anchor = None, y_slop = 200, threshold = 0.8):
         '''One screenshot; match template or return (None, None). No polling.'''
         self._check_stop()
+        ActionLogger.get().emit_looking(template)
         frame = self.window.screenshot()
         if frame is None:
             return (None, None)
         self._update_config_size(frame)
         search_region = self._search_region_for_template(frame, template, region, y_anchor, y_slop)
-        return self.vision.find_template(frame, template, threshold = threshold, region = search_region)
+        (x, y) = self.vision.find_template(frame, template, threshold = threshold, region = search_region)
+        if x:
+            ActionLogger.get().emit_found(template, x, y)
+        return (x, y)
 
     
     def _wait_for_any_image(self, templates, timeout = 10, error = True, threshold = 0.8, region = None, region_from_frame = None):
@@ -3602,8 +3963,10 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
                 tpl_region = search_region
                 if tpl_region is None:
                     tpl_region = self._search_region_for_template(frame, template, None, None, 200)
+                ActionLogger.get().emit_looking(template)
                 (x, y) = self.vision.find_template(frame, template, threshold = threshold, region = tpl_region)
                 if x:  # [recovered: was an unconditional `return`, so only the first template was ever checked]
+                    ActionLogger.get().emit_found(template, x, y)
                     return (x, y)
             if self.stop_event.wait(0.5):
                 return (None, None)
@@ -3625,8 +3988,10 @@ OCR is limited to the right half of the window unless ``region`` is passed expli
             if self._battle_rewards.handle(frame):
                 continue
             search_region = self._search_region_for_template(frame, template, region, y_anchor, y_slop)
+            ActionLogger.get().emit_looking(template)
             (x, y) = self.vision.find_template(frame, template, threshold = threshold, region = search_region)
             if x:
+                ActionLogger.get().emit_found(template, x, y)
                 return (x, y)
             if self.stop_event.wait(0.5):
                 return (None, None)

@@ -571,6 +571,9 @@ QLineEdit, QSpinBox, QComboBox, QTextEdit, QPlainTextEdit {{
     color: {t['text']};
     selection-background-color: {t['primary_hov']};
 }}
+QComboBox {{
+    combobox-popup: 0;
+}}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus {{
     border-color: {t['primary']};
 }}

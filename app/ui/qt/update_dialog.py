@@ -21,6 +21,7 @@ from app.services.updater import (
 )
 from app.ui.qt.theme import SPACING, TOKENS
 from app.ui.qt.widgets import Card, chip_button, primary_button, neutral_button
+from app.utils.common import get_resource_path
 
 
 def _format_markdown_notes(raw: str) -> str:
@@ -83,9 +84,18 @@ class UpdateBannerWidget(QFrame):
         layout.setContentsMargins(20, 4, 16, 4)
         layout.setSpacing(12)
 
-        # Icon / Badge
-        self._icon_lbl = QLabel('🚀')
-        self._icon_lbl.setStyleSheet("font-size: 16px;")
+        # Badge
+        self._icon_lbl = QLabel('UPDATE')
+        self._icon_lbl.setStyleSheet(f"""
+            background: {TOKENS.get('primary_dim', 'rgba(38, 147, 255, 0.15)')};
+            color: {TOKENS.get('primary', '#2693FF')};
+            border: 1px solid {TOKENS.get('primary', '#2693FF')};
+            border-radius: 5px;
+            padding: 2px 7px;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.5px;
+        """)
         layout.addWidget(self._icon_lbl)
 
         # Text message
@@ -103,7 +113,7 @@ class UpdateBannerWidget(QFrame):
         layout.addWidget(self._btn_update)
 
         # Dismiss button (x)
-        self._btn_close = QPushButton('✕')
+        self._btn_close = QPushButton('×')
         self._btn_close.setFixedSize(22, 22)
         self._btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_close.setStyleSheet(f"""
@@ -165,11 +175,11 @@ class UpdateDialog(QDialog):
         header_layout = card_header.card_layout
         header_layout.setSpacing(6)
 
-        title = QLabel(f"✨ RaidR v{self._info.version} is Available")
+        title = QLabel(f"RaidR v{self._info.version} is Available")
         title.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {TOKENS.get('primary', '#E11D48')};")
         header_layout.addWidget(title)
 
-        sub = QLabel(f"Installed version: v{__version__}  ➔  Latest release: v{self._info.version}")
+        sub = QLabel(f"Installed version: v{__version__}  ->  Latest release: v{self._info.version}")
         sub.setStyleSheet(f"font-size: 12px; font-weight: 600; color: {TOKENS.get('text_muted', '#8FA0B8')};")
         header_layout.addWidget(sub)
 
@@ -309,3 +319,50 @@ class UpdateDialog(QDialog):
             self._download_thread.cancel()
             self._download_thread.wait(1000)
         event.accept()
+
+
+class ChangelogDialog(QDialog):
+    """Display bundled CHANGELOG.md notes inside a themed viewer dialog."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f'RaidR v{__version__} Changelog')
+        self.resize(580, 460)
+        self.setMinimumSize(460, 340)
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {TOKENS.get('bg_c1', '#11151C')};
+                color: {TOKENS.get('text', '#FFFFFF')};
+            }}
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(SPACING['lg'], SPACING['lg'], SPACING['lg'], SPACING['lg'])
+        layout.setSpacing(SPACING['md'])
+
+        card = Card(parent=self)
+        browser = QTextBrowser(parent=card)
+        browser.setOpenExternalLinks(True)
+        browser.setStyleSheet(f"""
+            QTextBrowser {{
+                background: transparent;
+                border: none;
+                color: {TOKENS.get('text', '#F1F5F9')};
+                font-size: 12px;
+            }}
+        """)
+        changelog_path = get_resource_path('CHANGELOG.md')
+        if changelog_path.is_file():
+            raw_md = changelog_path.read_text(encoding='utf-8', errors='replace')
+            browser.setHtml(_format_markdown_notes(raw_md))
+        else:
+            browser.setPlainText('CHANGELOG.md not found.')
+        card.card_layout.addWidget(browser, stretch=1)
+        layout.addWidget(card, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_close = neutral_button('Close', parent=self)
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)

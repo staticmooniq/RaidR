@@ -50,21 +50,30 @@ class EventTests(unittest.TestCase):
 
     def test_ability_clicks_do_not_redetect_undeployed_templates(self):
         frame = np.zeros((731, 1299, 3), dtype=np.uint8)
+        frame[636:684, 426:474] = (20, 210, 80)
+        frame[636:684, 526:574] = (20, 210, 80)
         vision, config = Mock(), Mock()
         positions = {'queen.png': (450, 660), 'king.png': (550, 660)}
         vision.find_template.side_effect = lambda frame, name, **kw: positions.get(name, (None, None))
         strategy = AttackStrategy(self.input, vision, config, self.stop)
         strategy._get_hero_deploy_point = Mock(return_value=(800, 300))
+        strategy._get_hero_ability_delay = Mock(return_value=0.01)
+        self.window.screenshot.return_value = frame
+        self.input.window_service = self.window
         strategy.deploy_heroes(frame)
+        strategy.trigger_pending_abilities(self.stop)
         ability_clicks = [c.args for c in self.input.click.call_args_list[-2:]]
         self.assertCountEqual(ability_clicks, list(positions.values()))
-        self.assertEqual(sum(c.args[1]=='queen.png' for c in vision.find_template.call_args_list), 1)
+        # Deployed hero templates should only be scanned once during deploy_heroes (never re-scanned to trigger abilities)
+        self.assertEqual(sum(c.args[1] == 'queen.png' for c in vision.find_template.call_args_list), 1)
 
     def test_exit_immediately_after_reward_clears(self):
         bot = Bot.__new__(Bot)
         bot.stop_event, bot.input, bot.window = self.stop, self.input, self.window
         bot.vision = Mock()
         bot.vision.find_template.return_value = (40, 570)
+        bot._three_star_mode = False
+        bot._battle_end_delay = 0
         bot._update_config_size = Mock()
         bot._search_region_for_template = Mock(return_value=None)
         bot._battle_rewards = Mock()
@@ -78,11 +87,12 @@ class EventTests(unittest.TestCase):
         tile = np.random.default_rng(7).integers(0, 255, (36, 36, 3), dtype=np.uint8)
         frame[640:676, 500:536] = tile
         strategy = AttackStrategy(self.input, Mock(), Mock(), self.stop)
-        relocated = strategy._relocate_abilities([(450, 658, tile)], frame)
-        self.assertEqual(relocated[0][:2], (518, 658))
+        relocated = strategy._relocate_abilities([('queen', 450, 658, tile, 999.0)], frame)
+        self.assertEqual(relocated[0][1:3], (518, 658))
 
     def test_unavailable_ability_after_reward_does_not_crash(self):
         frame = np.zeros((731, 1299, 3), dtype=np.uint8)
+        frame[636:684, 426:474] = (20, 210, 80)
         vision = Mock()
         vision.find_template.side_effect = lambda f, name, **kw: (450, 660) if name=='queen.png' else (None,None)
         strategy = AttackStrategy(self.input, vision, Mock(), self.stop)

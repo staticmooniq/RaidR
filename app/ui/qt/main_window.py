@@ -13,6 +13,7 @@ from app import __version__
 from app.services.updater import UpdateCheckerThread, UpdateInfo
 from app.ui.qt.branding import apply_app_icon, logo_pixmap
 from app.ui.qt.bot_controller import BotController
+from app.ui.qt.compact_run_window import CompactRunWindow
 from app.ui.qt.dialogs import show_error
 from app.ui.qt.pages.logs import LogsPage
 from app.ui.qt.pages.run import RunPage
@@ -60,7 +61,12 @@ class MainWindow(QMainWindow):
         self._migrate_legacy_ui_settings()
         self._controller = BotController(bot_version=__version__)
         self._overlay = TouchOverlay(self._controller._bot.window)
+        self._compact_window = CompactRunWindow(self._controller, settings=self._settings)
         self._controller.touchOccurred.connect(self._overlay.add_touch)
+        self._controller.trackersUpdated.connect(self._overlay.set_trackers)
+        self._controller.lootChanged.connect(self._compact_window.set_collected_loot)
+        self._controller.foundLootChanged.connect(self._compact_window.set_found_loot)
+        self._compact_window.closeRequested.connect(self._restore_from_compact)
         self._taskbar = None
         self._taskbar_setup_attempts = 0
         self._taskbar_setup_done = False
@@ -106,7 +112,7 @@ class MainWindow(QMainWindow):
         nav_layout.addStretch()
 
         # Update Available Button in NavBar (hidden until update detected)
-        self._nav_update_btn = QPushButton("Update Available ✨")
+        self._nav_update_btn = QPushButton("Update Available")
         self._nav_update_btn.setProperty("role", "nav_tab")
         self._nav_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._nav_update_btn.setVisible(False)
@@ -156,7 +162,7 @@ class MainWindow(QMainWindow):
         nav_layout.addSpacing(10)
 
         # Launch Game Button in Navbar
-        self._nav_launch_btn = QPushButton("🎮 Launch Game")
+        self._nav_launch_btn = QPushButton("Launch Game")
         self._nav_launch_btn.setProperty("role", "nav_tab")
         self._nav_launch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._nav_launch_btn.setToolTip("Launch Clash of Clans via Google Play Games PC")
@@ -193,7 +199,7 @@ class MainWindow(QMainWindow):
         self._stack = QStackedWidget()
         self._run_page = RunPage(self._controller, self.navigate_to)
         self._settings_page = SettingsPage()
-        self._logs_page = LogsPage()
+        self._logs_page = LogsPage(self._controller)
         for page in (self._run_page, self._settings_page, self._logs_page):
             self._stack.addWidget(page)
         root.addWidget(self._stack, stretch=1)
@@ -203,6 +209,7 @@ class MainWindow(QMainWindow):
         nav_layout.addWidget(self._village_selector)
 
         self._build_status_bar()
+        self._refresh_engine_label()
         self._wire_signals()
 
         self._nav_group.idClicked.connect(self._on_tab_changed)
@@ -216,7 +223,7 @@ class MainWindow(QMainWindow):
 
     def _on_update_available(self, info: UpdateInfo):
         self._update_banner.set_update_info(info)
-        self._nav_update_btn.setText(f"Update to v{info.version} ✨")
+        self._nav_update_btn.setText(f"Update to v{info.version}")
         self._nav_update_btn.setVisible(True)
         if hasattr(self, '_settings_page'):
             self._settings_page.notify_update_available(info)
@@ -234,6 +241,7 @@ class MainWindow(QMainWindow):
             return
         
         self._stack.setCurrentIndex(index)
+        self._sync_overlay_visibility()
 
     def _migrate_legacy_ui_settings(self):
         '''One-time QSettings migration from the pre-rebrand org name.'''
@@ -246,7 +254,7 @@ class MainWindow(QMainWindow):
 
     def _launch_game_from_nav(self):
         success, msg = self._controller.launch_game()
-        self._status_label.setText(f"🎮 {msg}")
+        self._status_label.setText(f"{msg}")
 
     def _build_status_bar(self):
         bar = QStatusBar()
@@ -255,15 +263,41 @@ class MainWindow(QMainWindow):
         self._status_label.setStyleSheet(f'''color: {TOKENS['text_muted']}; font-weight: 600; padding-left: 8px;''')
         bar.addWidget(self._status_label, stretch=1)
         
-        engine_lbl = QLabel('Google Play Games (PC)')
-        engine_lbl.setStyleSheet(f'''color: {TOKENS['text_faint']}; font-size: 10px; padding-right: 8px;''')
-        bar.addPermanentWidget(engine_lbl)
+        self._engine_lbl = QLabel('Google Play Games (PC)')
+        self._engine_lbl.setStyleSheet(f'''color: {TOKENS['text_faint']}; font-size: 10px; padding-right: 8px;''')
+        bar.addPermanentWidget(self._engine_lbl)
+
+    def _refresh_engine_label(self):
+        from app.utils.window_settings_store import BACKEND_ADB, BACKEND_CUSTOM_WINDOW, load_window_selection
+        sel = load_window_selection()
+        backend = sel.normalized_backend()
+        if backend == BACKEND_ADB:
+            target = sel.adb_serial or sel.adb_endpoint or 'Android Emulator'
+            self._engine_lbl.setText(f'ADB: {target}')
+            self._nav_launch_btn.setToolTip('Launch Clash of Clans on the connected ADB emulator')
+        elif backend == BACKEND_CUSTOM_WINDOW:
+            title = (sel.title or 'Custom Emulator').strip()
+            if len(title) > 28:
+                title = title[:25] + '...'
+            self._engine_lbl.setText(f'Window: {title}')
+            self._nav_launch_btn.setToolTip('Custom Window mode (launch Clash of Clans inside your emulator)')
+        else:
+            self._engine_lbl.setText('Google Play Games (PC)')
+            self._nav_launch_btn.setToolTip('Launch Clash of Clans via Google Play Games PC')
 
     def _wire_signals(self):
         self._controller.statusChanged.connect(self._on_status)
         self._controller.botStarted.connect(self._on_bot_started_status)
         self._controller.botFinished.connect(self._on_bot_finished)
         self._controller.runningChanged.connect(self._on_running_changed)
+        if hasattr(self, '_logs_page') and hasattr(self._logs_page, 'add_log_entry'):
+            self._controller.logEmitted.connect(self._logs_page.add_log_entry)
+        if hasattr(self, '_settings_page'):
+            self._settings_page.windowSettingsChanged.connect(self._on_window_settings_changed)
+            self._settings_page.touchOverlayChanged.connect(self._on_overlay_setting_changed)
+            self._settings_page.trackerOverlayChanged.connect(self._on_overlay_setting_changed)
+            self._settings_page.minimizeOnRunChanged.connect(self._on_minimize_on_run_changed)
+            self._controller.traceFinished.connect(lambda: self._settings_page.set_trace_attack_checked(False))
 
     def navigate_to(self, page_key):
         if page_key in PAGE_KEYS:
@@ -289,6 +323,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self._setup_taskbar_thumb)
 
     def closeEvent(self, event):
+        if hasattr(self, '_compact_window'):
+            self._compact_window.hide_cleanly()
+            self._compact_window.close()
         if hasattr(self, '_overlay'):
             self._overlay.stop()
         if self._controller.is_running():
@@ -325,13 +362,71 @@ class MainWindow(QMainWindow):
         self._status_label.setText(msg)
         self._status_label.setStyleSheet(f'''color: {color}; font-weight: 600; padding-left: 8px;''')
 
+    def _on_window_settings_changed(self):
+        self._refresh_engine_label()
+        if not self._controller.is_running():
+            try:
+                self._controller._bot.window.find_window()
+            except Exception:
+                pass
+        self._sync_overlay_visibility()
+
+    def _on_overlay_setting_changed(self, _checked: bool = False):
+        self._sync_overlay_visibility()
+
+    def _sync_overlay_visibility(self):
+        if not hasattr(self, '_overlay'):
+            return
+        touch_on = bool(self._settings.value('overlay/enabled', True, type=bool))
+        is_running = self._controller.is_running()
+
+        self._overlay.set_show_touches(touch_on)
+        self._overlay.set_show_trackers(False)
+        self._overlay.set_preview_active(False)
+        self._controller.set_show_live_trackers(False)
+
+        if is_running and touch_on:
+            self._overlay.start()
+        else:
+            self._overlay.stop()
+
+    def _on_minimize_on_run_changed(self, _enabled: bool = False):
+        self._sync_compact_mode(running=self._controller.is_running())
+
+    def _restore_from_compact(self):
+        if not self.isVisible():
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _sync_compact_mode(self, *, running: bool | None = None):
+        if not hasattr(self, '_compact_window'):
+            return
+        if running is None:
+            running = self._controller.is_running()
+        if hasattr(self, '_settings_page') and hasattr(self._settings_page, 'minimize_on_run'):
+            minimize_on = self._settings_page.minimize_on_run()
+        else:
+            from app.utils.profile_settings_store import load_profile_settings
+            minimize_on = bool(getattr(load_profile_settings(), 'minimize_on_run', False))
+
+        if running and minimize_on:
+            if not self._compact_window.isVisible():
+                self._compact_window.show()
+                self._compact_window.raise_()
+            if self.isVisible():
+                self.hide()
+        else:
+            was_compact = self._compact_window.isVisible()
+            if was_compact:
+                self._restore_from_compact()
+                self._compact_window.hide_cleanly()
+
     def _on_bot_started_status(self):
-        if hasattr(self, '_overlay'):
-            overlay_enabled = self._settings.value('overlay/enabled', True, type=bool)
-            if overlay_enabled:
-                self._overlay.start()
-            else:
-                self._overlay.stop()
+        self._sync_overlay_visibility()
+        if hasattr(self, '_compact_window'):
+            self._compact_window.reset_session()
+        self._sync_compact_mode(running=True)
         if self._run_page.is_star_bonus_enabled():
             self._status_label.setText('Star Bonus...')
         else:
@@ -339,9 +434,9 @@ class MainWindow(QMainWindow):
         self._status_label.setStyleSheet(f'''color: {TOKENS['primary']}; font-weight: 600; padding-left: 8px;''')
 
     def _on_bot_finished(self, error_msg):
-        if hasattr(self, '_overlay'):
-            self._overlay.stop()
         self._controller.on_bot_finished()
+        self._sync_overlay_visibility()
+        self._sync_compact_mode(running=False)
         if self._taskbar is not None:
             self._taskbar.set_running(False)
         if error_msg:
@@ -360,5 +455,6 @@ class MainWindow(QMainWindow):
                 pass
 
     def _on_running_changed(self, running):
+        self._sync_overlay_visibility()
         if self._taskbar is not None:
             self._taskbar.set_running(running)

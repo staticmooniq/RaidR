@@ -2,6 +2,19 @@
 
 All notable changes to the RaidR project are documented in this file.
 
+## [1.4] - 2026-11-30
+
+### Added & Fixed
+- **Tactical Spell Deployment System:** Added single-click spell deployment presets including Lead Troops Inward (parallel entry walk-in corridor), Base Core Spread, Inner Flank Line, Bullseye Center, Diamond Ring Spread, and Custom Drawn paths.
+- **Dual-Stream Real-Time Action Logger:** High-level human-readable Simple logs by default with an instant-switch Detailed log mode (sub-second near-real-time action streaming).
+- **Shareable Custom Strategy Codes (RAIDR1):** Instant export, import, and community sharing of complete attack strategies with embedded in-game snipped troop and spell PNG icons, custom paths, and timings.
+- **Intelligent Screen Recovery Brain (StuckScreenBrain):** Multi-modal screen recovery detecting connection lost dialogs, reload prompts, and stray panels with grace periods.
+- **Multi-Emulator Connection Support (Settings):** Kept Google Play Games (PC) as the default backend while adding options in *Settings -> Game window & Emulator* to connect Android emulators via ADB (BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu) or attach to custom Win32 emulator surfaces.
+- **Compact Floating Widget:** Optional floating mini-dashboard displaying found loot, collected session loot, and instant bot stop control while running.
+- **Auto-Upgrade Maxer/Rusher Fixes:** Linked auto-upgrade flow to the build button, added fast builder pre-checks, and eliminated first-pass discard.
+
+---
+
 ## [1.3] - 2026-11-26
 
 ### Added & Fixed

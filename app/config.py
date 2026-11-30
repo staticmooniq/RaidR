@@ -36,11 +36,20 @@ Settings → Game window) so they can pick the correct window manually.
     
     try:
         from PySide6.QtWidgets import QMessageBox
+        from app.utils.window_settings_store import BACKEND_ADB, BACKEND_CUSTOM_WINDOW, load_window_selection
+        backend = load_window_selection().normalized_backend()
         box = QMessageBox(parent)
         box.setIcon(QMessageBox.Icon.Critical)
         box.setWindowTitle('RaidR')
-        box.setText('Clash of Clans window not found.\nOpen the game, then press Start.')
-        box.setInformativeText('If the game is already open, choose the correct window manually in Settings → Game window.')
+        if backend == BACKEND_ADB:
+            box.setText('Android emulator (ADB) not connected or offline.\nStart your emulator with ADB enabled, then press Start.')
+            box.setInformativeText('Open Settings → Game window to connect or verify your ADB emulator.')
+        elif backend == BACKEND_CUSTOM_WINDOW:
+            box.setText('Selected emulator window not found.\nOpen your emulator with Clash of Clans, then press Start.')
+            box.setInformativeText('Open Settings → Game window to pick or test the emulator window.')
+        else:
+            box.setText('Clash of Clans window not found.\nOpen the game, then press Start.')
+            box.setInformativeText('If the game is already open, choose the correct window manually in Settings → Game window.')
         config_btn = None
         if not on_configure is None:
             config_btn = box.addButton('Open configuration', QMessageBox.ButtonRole.ActionRole)
@@ -52,14 +61,9 @@ Settings → Game window) so they can pick the correct window manually.
                 return None
             return None
         return None
-    except Exception:
-        e = None
+    except Exception as e:
         logger.error(f'''Could not show window-not-found dialog: {e}''')
-        e = None
-        del e
         return None
-        e = None
-        del e
 
 
 
@@ -120,7 +124,7 @@ def _default_aspect_key():
     try:
         from app.services.window import WindowService
         ws = WindowService()
-        if ws.hwnd:
+        if ws.is_connected() and not ws.is_adb:
             oz = ws.get_outer_pixel_size()
             if oz:
                 (w, h) = oz

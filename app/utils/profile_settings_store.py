@@ -1,6 +1,7 @@
 '''Profile preferences (JSON) under LOCALAPPDATA\\RaidR, next to player_list.json.'''
 from __future__ import annotations
 import json
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,20 @@ MAX_NEXT_SKIPS_MAX = 200
 BATTLE_END_DELAY_DEFAULT = 20
 BATTLE_END_DELAY_MAX = 180
 
+TRACKER_STYLE_DOT = 'dot'
+TRACKER_STYLE_CIRCLE = 'circle'
+TRACKER_STYLE_BOTH = 'both'
+TRACKER_STYLE_OPTIONS = (TRACKER_STYLE_DOT, TRACKER_STYLE_CIRCLE, TRACKER_STYLE_BOTH)
+TRACKER_COLOR_DEFAULT = '#EF4444'
+TRACKER_COLOR_PRESETS = (
+    ('Red', '#EF4444'),
+    ('Cyan', '#38BDF8'),
+    ('Emerald', '#22C55E'),
+    ('Amber', '#F59E0B'),
+    ('Violet', '#A855F7'),
+)
+_HEX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
+
 @dataclass
 class ProfileSettings:
     earthquake_method: str = EARTHQUAKE_METHOD_CURVE
@@ -47,6 +62,11 @@ class ProfileSettings:
     battle_end_delay_s: int = BATTLE_END_DELAY_DEFAULT
     loot_match_condition: str = LOOT_MATCH_ANY
     filter_dark_elixir: bool = False
+    show_live_trackers: bool = False
+    tracker_style: str = TRACKER_STYLE_BOTH
+    tracker_color: str = TRACKER_COLOR_DEFAULT
+    minimize_on_run: bool = False
+    trace_next_attack: bool = False
 
 
 def get_settings_path():
@@ -135,6 +155,20 @@ def _normalize_loot_match_condition(raw):
     return LOOT_MATCH_ANY
 
 
+def _normalize_tracker_style(raw):
+    if isinstance(raw, str) and raw.strip().lower() in TRACKER_STYLE_OPTIONS:
+        return raw.strip().lower()
+    return TRACKER_STYLE_BOTH
+
+
+def _normalize_tracker_color(raw):
+    if isinstance(raw, str):
+        s = raw.strip()
+        if _HEX_COLOR_RE.match(s):
+            return s.upper()
+    return TRACKER_COLOR_DEFAULT
+
+
 def load_profile_settings():
     path = get_settings_path()
     if not path.is_file():
@@ -157,7 +191,12 @@ def load_profile_settings():
             max_next_skips = _normalize_max_next_skips(raw.get('max_next_skips', MAX_NEXT_SKIPS_DEFAULT)),
             battle_end_delay_s = _normalize_battle_end_delay_s(raw.get('battle_end_delay_s', BATTLE_END_DELAY_DEFAULT)),
             loot_match_condition = _normalize_loot_match_condition(raw.get('loot_match_condition', LOOT_MATCH_ANY)),
-            filter_dark_elixir = bool(raw.get('filter_dark_elixir')) if has_de_flag else (min_de > 0))
+            filter_dark_elixir = bool(raw.get('filter_dark_elixir')) if has_de_flag else (min_de > 0),
+            show_live_trackers = bool(raw.get('show_live_trackers', False)),
+            tracker_style = _normalize_tracker_style(raw.get('tracker_style', TRACKER_STYLE_BOTH)),
+            tracker_color = _normalize_tracker_color(raw.get('tracker_color', TRACKER_COLOR_DEFAULT)),
+            minimize_on_run = bool(raw.get('minimize_on_run', False)),
+            trace_next_attack = bool(raw.get('trace_next_attack', False)))
     except (json.JSONDecodeError, OSError):
         return ProfileSettings()
 
@@ -175,6 +214,11 @@ def save_profile_settings(settings):
         max_next_skips = _normalize_max_next_skips(getattr(settings, 'max_next_skips', MAX_NEXT_SKIPS_DEFAULT)),
         battle_end_delay_s = _normalize_battle_end_delay_s(getattr(settings, 'battle_end_delay_s', BATTLE_END_DELAY_DEFAULT)),
         loot_match_condition = _normalize_loot_match_condition(getattr(settings, 'loot_match_condition', LOOT_MATCH_ANY)),
-        filter_dark_elixir = bool(getattr(settings, 'filter_dark_elixir', False)))
+        filter_dark_elixir = bool(getattr(settings, 'filter_dark_elixir', False)),
+        show_live_trackers = bool(getattr(settings, 'show_live_trackers', False)),
+        tracker_style = _normalize_tracker_style(getattr(settings, 'tracker_style', TRACKER_STYLE_BOTH)),
+        tracker_color = _normalize_tracker_color(getattr(settings, 'tracker_color', TRACKER_COLOR_DEFAULT)),
+        minimize_on_run = bool(getattr(settings, 'minimize_on_run', False)),
+        trace_next_attack = bool(getattr(settings, 'trace_next_attack', False)))
     payload = asdict(normalized)
     atomic_write_text(path, json.dumps(payload, indent = 2), encoding = 'utf-8')
