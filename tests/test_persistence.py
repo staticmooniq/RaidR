@@ -64,6 +64,11 @@ class PersistenceStoreTests(unittest.TestCase):
             battle_end_delay_s=12,
             loot_match_condition=LOOT_MATCH_ALL,
             filter_dark_elixir=False,
+            show_live_trackers=True,
+            tracker_style='circle',
+            tracker_color='#38BDF8',
+            minimize_on_run=True,
+            trace_next_attack=True,
         )
         save_profile_settings(cfg)
         loaded = load_profile_settings()
@@ -141,6 +146,8 @@ class UIPersistenceTests(unittest.TestCase):
         page1._min_dark_elixir_spin.setValue(3000)
         page1._max_skips_spin.setValue(25)
         page1._battle_delay_spin.setValue(10)
+        page1._minimize_on_run_toggle.setChecked(True)
+        page1._trace_attack_toggle.setChecked(True)
 
         # Simulate relaunch with a brand new SettingsPage
         page2 = SettingsPage()
@@ -158,6 +165,11 @@ class UIPersistenceTests(unittest.TestCase):
         self.assertEqual(page2._min_dark_elixir_spin.value(), 3000)
         self.assertEqual(page2._max_skips_spin.value(), 25)
         self.assertEqual(page2._battle_delay_spin.value(), 10)
+        self.assertTrue(page2.minimize_on_run())
+        self.assertTrue(page2.trace_next_attack())
+
+        page2.set_trace_attack_checked(False)
+        self.assertFalse(page2.trace_next_attack())
 
     def test_players_page_move_row_preserves_order(self):
         from app.ui.qt.pages.players import PlayersPage
@@ -179,7 +191,6 @@ class UIPersistenceTests(unittest.TestCase):
         page1._hv_wall_slider_row.setValue(8)
         page1._multi_run.setChecked(True)
         page1._three_star_toggle.setChecked(False)
-        page1._rage_spell_toggle.setChecked(True)
         page1._auto_upgrade_group.button(2).click()
 
         page2 = RunPage(ctrl, lambda _p: None)
@@ -188,7 +199,6 @@ class UIPersistenceTests(unittest.TestCase):
         self.assertEqual(page2._hv_wall_slider_row.value(), 8)
         self.assertTrue(page2._multi_run.isChecked())
         self.assertFalse(page2._three_star_toggle.isChecked())
-        self.assertTrue(page2._rage_spell_toggle.isChecked())
         self.assertEqual(page2._get_auto_upgrade_mode(), 'maxer')
 
 

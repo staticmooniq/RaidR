@@ -184,7 +184,7 @@ class GameCropWindow(QDialog):
         info_box.addWidget(desc_lbl)
         header.addLayout(info_box, stretch=1)
 
-        self._btn_refresh = QPushButton("⟳ Refresh Screenshot")
+        self._btn_refresh = QPushButton("Refresh Screenshot")
         self._btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_refresh.setStyleSheet(f"""
             QPushButton {{
@@ -245,7 +245,7 @@ class GameCropWindow(QDialog):
     def _capture_screen(self):
         frame = self._window_service.screenshot()
         if frame is None:
-            self._status_lbl.setText("⚠️ Clash of Clans window not found! Open the game and press 'Refresh'.")
+            self._status_lbl.setText("Clash of Clans window not found! Open the game and press 'Refresh'.")
             full_img = QImage()
         else:
             h, w = frame.shape[:2]

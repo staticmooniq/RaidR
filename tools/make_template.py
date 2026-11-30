@@ -116,7 +116,7 @@ def check_score(frame, template_path, template_name):
         return
     result = cv2.matchTemplate(frame, scaled, cv2.TM_CCOEFF_NORMED)
     (_, max_val, _, max_loc) = cv2.minMaxLoc(result)
-    status = "PASS ✓" if max_val >= THRESHOLD else f"FAIL (below {THRESHOLD} threshold)"
+    status = "PASS" if max_val >= THRESHOLD else f"FAIL (below {THRESHOLD} threshold)"
     print(f"\nMatch score: {max_val:.3f}  →  {status}")
     annotated = frame.copy()
     (x, y) = max_loc

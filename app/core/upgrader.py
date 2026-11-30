@@ -30,6 +30,7 @@ from app.utils.common import get_resource_path
 
 from app.config import ASPECT_16_10, ASPECT_16_9
 from app.core.upgrade_menu import (
+    _MIN_COST_VALUE,
     SECTION_IN_PROGRESS,
     UpgradeRow,
     merge_rows,
@@ -208,7 +209,7 @@ class UpgradeAdvisor:
                     return False
                 # The popup reopens at its LAST scroll position — wheel back to the
                 # top so every parse starts at the section headers.
-                self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward = True)
+                self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward = True, kind = 'list')
                 return not self.stop_event.wait(1.0)
 
         # Fallback: click the geometric center of the builder chip at top center of frame
@@ -218,7 +219,7 @@ class UpgradeAdvisor:
         self.input.click(bx, by, pause = 0.5)
         if self.stop_event.wait(0.5):
             return False
-        self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward = True)
+        self.input.scroll(*self._scroll_point(), _RESET_TO_TOP_WHEEL_CLICKS, upward = True, kind = 'list')
         return not self.stop_event.wait(1.0)
 
     def scan(self):
@@ -260,7 +261,7 @@ class UpgradeAdvisor:
             stale = stale + 1 if len(rows) == before else 0
             if stale >= _STALE_STEPS_AT_LIST_END:
                 break
-            self.input.scroll(*self._scroll_point(), _WHEEL_CLICKS)
+            self.input.scroll(*self._scroll_point(), _WHEEL_CLICKS, kind = 'list')
             if self.stop_event.wait(1.0):
                 break
         self._close_popup()
@@ -311,7 +312,12 @@ class UpgradeAdvisor:
                     match = p
                     break
             if match is None:
-                if row.affordable is True and row.cost is not None and row.cost >= _MIN_COST_VALUE:
+                resource_conflict = any(
+                    p.cost == row.cost and _labels_match(row.label, p.label, 0.7)
+                    and p.resource and row.resource and p.resource != row.resource
+                    for p in prev
+                )
+                if not resource_conflict and row.affordable is True and row.cost is not None and row.cost >= _MIN_COST_VALUE:
                     out.append(row)
                 else:
                     logger.debug('Upgrade advisor: %r (%s) not corroborated by the previous scan — holding', row.label, row.cost)
@@ -457,7 +463,7 @@ class UpgradeAdvisor:
             scrolls += 1
             if scrolls >= _MAX_SCROLL_STEPS:
                 break
-            self.input.scroll(*self._scroll_point(), _WHEEL_CLICKS)
+            self.input.scroll(*self._scroll_point(), _WHEEL_CLICKS, kind = 'list')
             if self.stop_event.wait(1.0):
                 return False
         if not row_pt:

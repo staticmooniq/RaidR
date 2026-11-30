@@ -13,8 +13,9 @@ from app.ui.qt._constants import ATTACK_STRATEGIES, BUILDER_BASE_ATTACK_STRATEGI
 from app.ui.qt.bot_controller import BotController
 from app.ui.qt.dialogs import RankedAttackConfirmDialog, show_bb_prioritise_help, show_error, show_under_development
 from app.ui.qt.strategy_editor import StrategyEditorDialog
+from app.ui.qt.strategy_share_dialog import ImportStrategyDialog, ShareStrategyDialog
 from app.ui.qt.theme import SPACING, TOKENS
-from app.ui.qt.widgets import Card, HelpButton, PageTitle, SectionTitle, StepperButton, ToggleSwitch, ThemedSliderRow, chip_button, danger_button, neutral_button, primary_button, segment_button
+from app.ui.qt.widgets import Card, HelpButton, PageTitle, SectionTitle, StepperButton, ToggleSwitch, ThemedSliderRow, chip_button, danger_button, fix_combobox_popup, format_loot_amount, format_loot_triplet, neutral_button, primary_button, segment_button
 from app.utils.common import ensure_dir, get_user_app_data_dir, get_resource_path
 from app.utils.custom_strategy_store import (
     load_strategies, save_strategies, get_strategy_by_id
@@ -128,7 +129,22 @@ class RunPage(QWidget):
     
     def _build_attack_card(self):
         card = Card()
-        card.card_layout.addWidget(SectionTitle('Attack Strategy'))
+        attack_header = QHBoxLayout()
+        attack_header.setSpacing(SPACING['sm'])
+        attack_header.addWidget(SectionTitle('Attack Strategy'))
+        attack_header.addStretch()
+
+        self._btn_import_strategy = chip_button('Import / Presets', parent=card)
+        self._btn_import_strategy.setToolTip('Paste a RAIDR1 share code, load a .raidr file, or add a community preset')
+        self._btn_import_strategy.clicked.connect(self._import_strategy)
+        attack_header.addWidget(self._btn_import_strategy)
+
+        self._btn_share_strategy = chip_button('Share Code', parent=card)
+        self._btn_share_strategy.setToolTip('Export the selected strategy as a portable RAIDR1 share code')
+        self._btn_share_strategy.clicked.connect(self._share_current_strategy)
+        attack_header.addWidget(self._btn_share_strategy)
+
+        card.card_layout.addLayout(attack_header)
         
         # Header row: Dropdown + Action Buttons on Left, Live Troop Composition Preview on Right
         strat_row = QHBoxLayout()
@@ -141,9 +157,7 @@ class RunPage(QWidget):
         self._strategy_combo.setMaximumWidth(220)
         
         # Ensure crisp rendering and styling for popup
-        view = QListView()
-        self._strategy_combo.setView(view)
-        self._strategy_combo.setItemDelegate(QStyledItemDelegate(self._strategy_combo))
+        fix_combobox_popup(self._strategy_combo)
         strat_row.addWidget(self._strategy_combo)
 
         # New Strategy button
@@ -189,7 +203,7 @@ class RunPage(QWidget):
             name = s.get('name', 'Strategy')
             sid = s.get('id', '')
             is_custom = not s.get('builtin', False)
-            tag = " ★" if is_custom else ""
+            tag = " (Custom)" if is_custom else ""
             self._strategy_combo.addItem(f"{name}{tag}", sid)
             if select_id and sid == select_id:
                 target_idx = i
@@ -319,6 +333,22 @@ class RunPage(QWidget):
             strats = [s for s in load_strategies() if s.get('id') != sid]
             save_strategies(strats)
             self._populate_strategy_dropdown()
+
+    def _import_strategy(self):
+        dlg = ImportStrategyDialog(save_to_store=True, parent=self.window())
+        if dlg.exec():
+            imported = dlg.get_imported_strategy()
+            if imported and imported.get('id'):
+                self._populate_strategy_dropdown(select_id=imported['id'])
+                self._auto_save_choices()
+
+    def _share_current_strategy(self):
+        sid = self._strategy_combo.currentData()
+        strat = get_strategy_by_id(sid)
+        if not strat:
+            return
+        dlg = ShareStrategyDialog(strat, parent=self.window())
+        dlg.exec()
 
     @staticmethod
     def _secondary_image_path():
@@ -587,10 +617,6 @@ class RunPage(QWidget):
         self._three_star_toggle.setChecked(True)
         self._three_star_toggle.setToolTip('When ON: waits for 3 stars before ending battle. When OFF: ends after 1 star.')
         card.card_layout.addWidget(self._three_star_toggle)
-        self._rage_spell_toggle = ToggleSwitch('Rage Spell  — use rage instead of earthquake', parent=card)
-        self._rage_spell_toggle.setChecked(False)
-        self._rage_spell_toggle.setToolTip('When ON: bot places rage spells along the Edrag funnel path.')
-        card.card_layout.addWidget(self._rage_spell_toggle)
         return card
 
     def _build_bb_extras_card(self):
@@ -627,9 +653,6 @@ class RunPage(QWidget):
 
     def is_three_star_enabled(self):
         return self._three_star_toggle.isChecked()
-
-    def is_rage_spell_enabled(self):
-        return self._rage_spell_toggle.isChecked()
 
     def _build_status_card(self):
         card = Card(variant='status')
@@ -669,12 +692,7 @@ class RunPage(QWidget):
 
     @staticmethod
     def _fmt_amount(value):
-        value = int(value)
-        if value >= 1000000:
-            return f'''{value / 1000000:.1f}M'''
-        if value >= 10000:
-            return f'''{value / 1000:.0f}k'''
-        return str(value)
+        return format_loot_amount(value)
 
     _STATE_COLORS = {
         'farming': '#4ADE80',  # engaged green
@@ -701,7 +719,7 @@ class RunPage(QWidget):
             self._stat_note.setText(f'''Upgrades: {note}''')
 
     def _on_loot_changed(self, gold, elixir, dark, elapsed):
-        self._stat_loot.setText(f'''{self._fmt_amount(gold)} / {self._fmt_amount(elixir)} / {self._fmt_amount(dark)}''')
+        self._stat_loot.setText(format_loot_triplet(gold, elixir, dark))
         if elapsed < 600:
             # A per-hour figure extrapolated from a few minutes is noise — hold it back.
             self._stat_loot_rate.setText('— (needs 10m)')
@@ -868,7 +886,6 @@ class RunPage(QWidget):
 
         # Home Village extras
         self._three_star_toggle.setChecked(self._settings.value('run/threeStar', True, type=bool))
-        self._rage_spell_toggle.setChecked(self._settings.value('run/rageSpell', False, type=bool))
 
         # Ranked attack & Multi run
         self._ranked.setChecked(self._settings.value('run/rankedFill', False, type=bool))
@@ -910,7 +927,6 @@ class RunPage(QWidget):
             self._star_bonus,
             self._until_maxed,
             self._three_star_toggle,
-            self._rage_spell_toggle,
             self._ranked,
             self._upgrade_walls,
             self._multi_run,
@@ -933,7 +949,6 @@ class RunPage(QWidget):
         self._settings.setValue('run/bbStrategyIndex', self._bb_strategy_group.checkedId())
         self._settings.setValue('run/bbPrioritiseIndex', self._bb_prioritise_group.checkedId())
         self._settings.setValue('run/threeStar', self._three_star_toggle.isChecked())
-        self._settings.setValue('run/rageSpell', self._rage_spell_toggle.isChecked())
         self._settings.setValue('run/rankedFill', self._ranked.isChecked())
         self._settings.setValue('run/multiRun', self._multi_run.isChecked())
         self._settings.setValue('run/starBonus', self._star_bonus.isChecked())
@@ -1008,7 +1023,6 @@ class RunPage(QWidget):
             secondary_troop_template = '',
             secondary_troop_count = 0,
             three_star_mode = self.is_three_star_enabled(),
-            rage_spell = self.is_rage_spell_enabled(),
             two_star_mode = self.is_two_star_enabled() if builder_base else False,
             custom_strategy_data = custom_data,
             bb_walls_check_every = self._bb_wall_slider_row.value(),

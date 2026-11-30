@@ -118,7 +118,7 @@ class LootOCR:
                         pass
 
             if best_score > 0.45:
-                digit_candidates.append((x, y, h, best_digit, best_score))
+                digit_candidates.append((x, y, w, h, best_digit, best_score))
 
         if not digit_candidates:
             return ''
@@ -136,8 +136,20 @@ class LootOCR:
                 y_groups.append([c])
 
         best_group = max(y_groups, key=lambda g: len(g))
-        best_group.sort(key = lambda k: k[0])
-        return ''.join([d[3] for d in best_group])
+        best_group.sort(key=lambda k: k[0])
+
+        # Stop before wide icon/badge gaps (e.g. "2 202 206  [event icon] 2x" -> ignore trailing "2")
+        heights = sorted(c[3] for c in best_group)
+        median_h = float(heights[len(heights) // 2])
+        max_gap = max(18.0, median_h * 1.30)
+        run = [best_group[0]]
+        for cand in best_group[1:]:
+            prev = run[-1]
+            prev_right = prev[0] + prev[2]
+            if (cand[0] - prev_right) > max_gap:
+                break
+            run.append(cand)
+        return ''.join([d[4] for d in run])
 
     def parse_number(self, text):
         try:

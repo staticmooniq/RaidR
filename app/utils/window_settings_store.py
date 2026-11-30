@@ -1,27 +1,57 @@
-'''Manual game-window selection (JSON) under LOCALAPPDATA\\RaidR.
+'''Manual game-window and emulator connection selection (JSON) under LOCALAPPDATA\\RaidR.
 
-Stores a stable identity (window title + top-level class + game-surface child class) so the
-correct Google Play Games window can be re-resolved across restarts, even when the HWND changes
-or auto-detection picks the wrong window.
+Defaults to Google Play Games (PC) auto-detection. When configured in Settings, also
+supports Android emulators via ADB (BlueStacks, LDPlayer, Nox, MEmu, MuMu, etc.) or
+arbitrary Win32 emulator windows.
 '''
 from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any
 from app.utils.common import atomic_write_text, ensure_dir, get_user_app_data_dir
+
 WINDOW_SELECTION_FILENAME = 'window.json'
+
+BACKEND_GPG = 'google_play_games'
+BACKEND_ADB = 'adb'
+BACKEND_CUSTOM_WINDOW = 'custom_window'
+BACKEND_OPTIONS = (BACKEND_GPG, BACKEND_ADB, BACKEND_CUSTOM_WINDOW)
+
+
+def normalize_backend(raw: Any) -> str:
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in BACKEND_OPTIONS:
+            return val
+    return BACKEND_GPG
+
 
 @dataclass
 class WindowSelection:
-    '''A user-pinned window identity. Empty fields mean "auto-detect".'''
-    title: 'str' = ''
-    top_class: 'str' = ''
-    child_class: 'str' = ''
-    
-    def is_set(self):
-        return bool(self.title.strip() or self.child_class.strip())
+    '''User-configured emulator / game-window connection.
 
+    By default ``backend == BACKEND_GPG`` with empty fields, which triggers the
+    standard Google Play Games (PC) ``CROSVM`` auto-detection.
+    '''
+    title: str = ''
+    top_class: str = ''
+    child_class: str = ''
+    backend: str = BACKEND_GPG
+    adb_path: str = ''
+    adb_serial: str = ''
+    adb_endpoint: str = ''
+    emulator_preset: str = ''
+
+    def normalized_backend(self) -> str:
+        return normalize_backend(self.backend)
+
+    def is_set(self) -> bool:
+        b = self.normalized_backend()
+        if b == BACKEND_ADB:
+            return bool(self.adb_serial.strip() or self.adb_endpoint.strip())
+        if b == BACKEND_CUSTOM_WINDOW:
+            return bool(self.title.strip() or self.top_class.strip() or self.child_class.strip())
+        return bool(self.title.strip() or self.child_class.strip())
 
 
 def get_window_selection_path():
@@ -30,41 +60,54 @@ def get_window_selection_path():
     return dest
 
 
-def load_window_selection():
+def load_window_selection() -> WindowSelection:
     path = get_window_selection_path()
     if not path.is_file():
         return WindowSelection()
-    
+
     try:
-        raw = json.loads(path.read_text(encoding = 'utf-8'))
+        raw = json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(raw, dict):
             return WindowSelection()
-        return WindowSelection(title = str(raw.get('title', '') or ''), top_class = str(raw.get('top_class', '') or ''), child_class = str(raw.get('child_class', '') or ''))
+        return WindowSelection(
+            title=str(raw.get('title', '') or ''),
+            top_class=str(raw.get('top_class', '') or ''),
+            child_class=str(raw.get('child_class', '') or ''),
+            backend=normalize_backend(raw.get('backend', BACKEND_GPG)),
+            adb_path=str(raw.get('adb_path', '') or ''),
+            adb_serial=str(raw.get('adb_serial', '') or ''),
+            adb_endpoint=str(raw.get('adb_endpoint', '') or ''),
+            emulator_preset=str(raw.get('emulator_preset', '') or ''),
+        )
     except (json.JSONDecodeError, OSError):
         return WindowSelection()
 
 
-
-def save_window_selection(selection):
+def save_window_selection(selection: WindowSelection) -> None:
     path = get_window_selection_path()
-    payload = asdict(selection)
-    atomic_write_text(path, json.dumps(payload, indent = 2), encoding = 'utf-8')
+    normalized = WindowSelection(
+        title=str(getattr(selection, 'title', '') or ''),
+        top_class=str(getattr(selection, 'top_class', '') or ''),
+        child_class=str(getattr(selection, 'child_class', '') or ''),
+        backend=normalize_backend(getattr(selection, 'backend', BACKEND_GPG)),
+        adb_path=str(getattr(selection, 'adb_path', '') or ''),
+        adb_serial=str(getattr(selection, 'adb_serial', '') or ''),
+        adb_endpoint=str(getattr(selection, 'adb_endpoint', '') or ''),
+        emulator_preset=str(getattr(selection, 'emulator_preset', '') or ''),
+    )
+    payload = asdict(normalized)
+    atomic_write_text(path, json.dumps(payload, indent=2), encoding='utf-8')
 
 
-def clear_window_selection():
-    '''Remove any saved selection so auto-detection is used again.'''
+def clear_window_selection() -> None:
+    '''Remove any saved selection so default Google Play Games auto-detection is used again.'''
     path = get_window_selection_path()
-    
+
     try:
         path.unlink()
         return None
     except FileNotFoundError:
-        
-        try:
-            return None
-        except OSError:
-            save_window_selection(WindowSelection())
-            return None
-
-
-
+        return None
+    except OSError:
+        save_window_selection(WindowSelection())
+        return None

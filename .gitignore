@@ -33,8 +33,8 @@ debug/
 !website/assets/*.png
 !website/assets/**/*.png
 
-test_*.py
-test_*.bat
+/test_*.py
+/test_*.bat
 
 # Local Agent skills & configs
 .agents/

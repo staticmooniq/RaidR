@@ -1,12 +1,14 @@
 """
 RaidR — In-Built Game Launcher Service.
-Launches Clash of Clans via Google Play Games PC.
+Launches Clash of Clans via Google Play Games PC (default) or an ADB-connected emulator.
 """
 from __future__ import annotations
 import os
 import subprocess
 from typing import Tuple
+from app.services.adb import AdbService
 from app.utils.logger import setup_logger
+from app.utils.window_settings_store import BACKEND_ADB, BACKEND_CUSTOM_WINDOW, load_window_selection
 
 logger = setup_logger('GameLauncher')
 
@@ -25,15 +27,27 @@ _SHORTCUT_PATHS = [
 
 def launch_clash_of_clans() -> Tuple[bool, str]:
     """
-    Attempts to launch Clash of Clans via Google Play Games PC.
-    
-    Tries multiple launch pathways:
-    1. Direct URL protocol: googleplaygames://launch/?id=com.supercell.clashofclans
-    2. Google Play Games Bootstrapper CLI
-    3. Windows Start Menu / Desktop Advertised Shortcuts
-    4. CMD shell fallback
+    Attempts to launch Clash of Clans using the active emulator backend.
+    Defaults to Google Play Games PC unless switched in Settings.
     """
-    logger.info("Attempting to launch Clash of Clans...")
+    selection = load_window_selection()
+    backend = selection.normalized_backend()
+
+    if backend == BACKEND_ADB:
+        adb = AdbService()
+        serial = adb.ensure_device_online(
+            serial=selection.adb_serial,
+            endpoint=selection.adb_endpoint,
+            configured_path=selection.adb_path,
+        )
+        if not serial:
+            return False, 'ADB emulator not connected. Start your emulator and verify connection in Settings → Game window.'
+        return adb.launch_clash(serial, configured_path=selection.adb_path)
+
+    if backend == BACKEND_CUSTOM_WINDOW:
+        return False, 'Custom Window mode is active — launch Clash of Clans inside your emulator window directly.'
+
+    logger.info("Attempting to launch Clash of Clans via Google Play Games PC...")
 
     # Method 1: Protocol handler via Windows Shell
     try:

@@ -79,7 +79,7 @@ class ChangelogDialog(QDialog):
         layout.setContentsMargins(SPACING['lg'], SPACING['lg'], SPACING['lg'], SPACING['lg'])
         layout.setSpacing(12)
 
-        title = QLabel(f"🚀 What's New in RaidR v{__version__}")
+        title = QLabel(f"What's New in RaidR v{__version__}")
         title.setStyleSheet(f"font-size: 16px; font-weight: 800; color: {TOKENS.get('primary', '#E11D48')};")
         layout.addWidget(title)
 
@@ -108,7 +108,13 @@ class ChangelogDialog(QDialog):
     def _get_changelog_html(self) -> str:
         return f"""
         <div style='font-family: sans-serif; font-size: 12px; line-height: 1.6; color: {TOKENS.get('text', '#E2E8F0')};'>
-            <h3 style='color: {TOKENS.get('primary', '#E11D48')}; margin-bottom: 4px;'>Version 1.3 (Current)</h3>
+            <h3 style='color: {TOKENS.get('primary', '#E11D48')}; margin-bottom: 4px;'>Version 1.4 (Current)</h3>
+            <ul>
+                <li><b>Multi-Emulator Support (Settings):</b> Kept Google Play Games (PC) as the default while adding support in <i>Settings &rarr; Game window &amp; Emulator</i> for Android emulators via ADB (BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu) and custom Win32 emulator windows.</li>
+                <li><b>Auto-Upgrade Maxer/Rusher Fixes:</b> Improved build-button linking, fast builder pre-checks, and eliminated first-pass discard.</li>
+            </ul>
+
+            <h3 style='color: {TOKENS.get('text_muted', '#8FA0B8')}; margin-bottom: 4px; margin-top: 14px;'>Version 1.3</h3>
             <ul>
                 <li><b>Persistent Multi-Account Loading:</b> Fixed multi-run player settings disappearing across restarts with atomic write-and-replace storage.</li>
                 <li><b>Hardened In-App Self-Updater:</b> Fixed PyInstaller environment inheritance to eliminate temp folder DLL load failures during in-place restart.</li>
