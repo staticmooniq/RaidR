@@ -19,7 +19,7 @@ Developed as a case study in **black-box UI testing and visual telemetry** again
 🌐 **Project Page & Interactive Demo:** [https://raidrbot.github.io/](https://raidrbot.github.io/)
 
 <p align="center">
-  <img src="docs/raidr_preview.png" alt="RaidR UI running alongside target window" width="850"/>
+  <img src="docs/preview.png" alt="RaidR UI running alongside target window" width="850"/>
 </p>
 
 ---
