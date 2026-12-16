@@ -2,6 +2,15 @@
 
 All notable changes to the RaidR project are documented in this file.
 
+## [1.5] - 2026-12-16
+
+### Added & Fixed
+- **Star Bonus & Chest Reward Auto-Claim:** Added fast post-attack and home-screen detection (`_handle_chest_claim_on_frame`) for the *Star Bonus received!* / chest reward popup (`chestclaim.png`), automatically clicking **Claim**, tapping through the chest opening animation, and clicking **Continue** (`chestcontinue.png`) without slowing down the farming loop.
+- **StuckScreenBrain Chest Overlay Fix:** Updated `StuckScreenBrain` to recognize `bonus` / reward overlays even when Home Village buttons (`attack.png`, `buildbtn.png`) remain visible behind the modal, so stray Star Bonus popups are claimed and dismissed cleanly.
+- **ApkStart ADB Support:** Added an `ApkStart (QEMU / Android 14)` preset in *Settings → Game window & Emulator* with isolated ADB server port `5044` support and automatic `adb.exe` discovery.
+
+---
+
 ## [1.4] - 2026-11-30
 
 ### Added & Fixed

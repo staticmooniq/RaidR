@@ -26,6 +26,14 @@ def normalize_backend(raw: Any) -> str:
     return BACKEND_GPG
 
 
+def _normalize_adb_server_port(raw: Any) -> int:
+    try:
+        port = int(str(raw).strip()) if raw not in (None, '') else 0
+    except (TypeError, ValueError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
 @dataclass
 class WindowSelection:
     '''User-configured emulator / game-window connection.
@@ -41,6 +49,7 @@ class WindowSelection:
     adb_serial: str = ''
     adb_endpoint: str = ''
     emulator_preset: str = ''
+    adb_server_port: int = 0
 
     def normalized_backend(self) -> str:
         return normalize_backend(self.backend)
@@ -48,7 +57,11 @@ class WindowSelection:
     def is_set(self) -> bool:
         b = self.normalized_backend()
         if b == BACKEND_ADB:
-            return bool(self.adb_serial.strip() or self.adb_endpoint.strip())
+            return bool(
+                self.adb_serial.strip()
+                or self.adb_endpoint.strip()
+                or _normalize_adb_server_port(self.adb_server_port) > 0
+            )
         if b == BACKEND_CUSTOM_WINDOW:
             return bool(self.title.strip() or self.top_class.strip() or self.child_class.strip())
         return bool(self.title.strip() or self.child_class.strip())
@@ -78,6 +91,7 @@ def load_window_selection() -> WindowSelection:
             adb_serial=str(raw.get('adb_serial', '') or ''),
             adb_endpoint=str(raw.get('adb_endpoint', '') or ''),
             emulator_preset=str(raw.get('emulator_preset', '') or ''),
+            adb_server_port=_normalize_adb_server_port(raw.get('adb_server_port', 0)),
         )
     except (json.JSONDecodeError, OSError):
         return WindowSelection()
@@ -94,6 +108,7 @@ def save_window_selection(selection: WindowSelection) -> None:
         adb_serial=str(getattr(selection, 'adb_serial', '') or ''),
         adb_endpoint=str(getattr(selection, 'adb_endpoint', '') or ''),
         emulator_preset=str(getattr(selection, 'emulator_preset', '') or ''),
+        adb_server_port=_normalize_adb_server_port(getattr(selection, 'adb_server_port', 0)),
     )
     payload = asdict(normalized)
     atomic_write_text(path, json.dumps(payload, indent=2), encoding='utf-8')

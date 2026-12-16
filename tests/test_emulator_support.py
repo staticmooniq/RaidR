@@ -14,8 +14,10 @@ from PySide6.QtWidgets import QApplication
 from app.services.adb import (
     AdbDevice,
     AdbService,
+    adb_server_port_for_preset,
     build_pinch_shell_script,
     decode_screencap_bytes,
+    find_adb_executable,
     parse_adb_devices,
     parse_getevent_touch_device,
     parse_wm_size,
@@ -87,6 +89,19 @@ class WindowSelectionStoreTests(unittest.TestCase):
         self.assertEqual(reverted.normalized_backend(), BACKEND_GPG)
         self.assertFalse(reverted.is_set())
 
+    def test_apkstart_window_selection_round_trip(self):
+        apk_sel = WindowSelection(
+            backend=BACKEND_ADB,
+            adb_serial='emulator-5554',
+            adb_endpoint='',
+            emulator_preset='apkstart',
+            adb_server_port=5044,
+        )
+        save_window_selection(apk_sel)
+        loaded = load_window_selection()
+        self.assertEqual(loaded, apk_sel)
+        self.assertTrue(loaded.is_set())
+
 
 class AdbServiceTests(unittest.TestCase):
     def test_parse_adb_devices_and_wm_size(self):
@@ -148,6 +163,35 @@ add device 1: /dev/input/event3
         self.assertIn('3 47 0', script)
         self.assertIn('3 47 1', script)
         self.assertIn('3 57 -1', script)
+
+    def test_apkstart_preset_sets_adb_server_port_and_prefers_apkstart_adb(self):
+        self.assertEqual(adb_server_port_for_preset('apkstart'), 5044)
+        self.assertEqual(adb_server_port_for_preset('bluestacks'), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            roaming = Path(tmp) / 'roaming'
+            custom_data = Path(tmp) / 'custom_apkstart'
+            (roaming / 'apkstart').mkdir(parents=True)
+            (custom_data / 'runtime' / 'platform-tools').mkdir(parents=True)
+            adb_exe = custom_data / 'runtime' / 'platform-tools' / 'adb.exe'
+            adb_exe.write_bytes(b'')
+            (roaming / 'apkstart' / 'settings.json').write_text(
+                f'{{"dataDir": "{str(custom_data).replace(os.sep, os.sep + os.sep)}"}}',
+                encoding='utf-8',
+            )
+            with patch.dict(os.environ, {'APPDATA': str(roaming), 'LOCALAPPDATA': '', 'USERPROFILE': ''}, clear=False):
+                with patch('app.services.adb.shutil.which', return_value=r'C:\other\adb.exe'):
+                    self.assertEqual(find_adb_executable('', preset_key='apkstart'), str(adb_exe))
+
+        adb = AdbService(server_port=5044, preset_key='apkstart')
+        with patch.object(adb, 'executable', return_value=r'C:\apkstart\adb.exe'):
+            with patch('app.services.adb.subprocess.run') as mock_run:
+                mock_run.return_value = Mock(returncode=0, stdout=b'List of devices attached\nemulator-5554\tdevice\n', stderr=b'')
+                devs, err = adb.list_devices()
+                self.assertIsNone(err)
+                self.assertEqual([d.serial for d in devs], ['emulator-5554'])
+                _, kw = mock_run.call_args
+                self.assertEqual(kw['env']['ANDROID_ADB_SERVER_PORT'], '5044')
 
 
 class BackendRoutingTests(unittest.TestCase):
@@ -267,6 +311,38 @@ class BackendRoutingTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn('Custom Window', msg)
 
+    def test_apkstart_routing_for_window_input_and_launcher(self):
+        save_window_selection(
+            WindowSelection(
+                backend=BACKEND_ADB,
+                adb_serial='emulator-5554',
+                emulator_preset='apkstart',
+                adb_server_port=5044,
+            )
+        )
+        with patch('app.services.window.AdbService') as MockAdbCls:
+            adb_inst = MockAdbCls.return_value
+            adb_inst.ensure_device_online.return_value = 'emulator-5554'
+            adb_inst.get_screen_size.return_value = (1280, 720)
+            ws = WindowService()
+            self.assertTrue(ws.find_window())
+            self.assertEqual(ws.adb_server_port, 5044)
+            self.assertEqual(adb_inst.server_port, 5044)
+            self.assertEqual(adb_inst.preset_key, 'apkstart')
+
+            inp = InputService(ws)
+            ws._adb = adb_inst
+            inp._adb_service = lambda: adb_inst
+            inp.click_at(640, 360)
+            adb_inst.tap.assert_called_with('emulator-5554', 640, 360, configured_path='', server_port=5044)
+
+        with patch('app.services.game_launcher.AdbService') as MockLauncherAdb:
+            MockLauncherAdb.return_value.ensure_device_online.return_value = 'emulator-5554'
+            MockLauncherAdb.return_value.launch_clash.return_value = (True, 'Launched')
+            ok, _ = launch_clash_of_clans()
+            self.assertTrue(ok)
+            MockLauncherAdb.assert_called_with(server_port=5044, preset_key='apkstart')
+
 
 class SettingsEmulatorUITests(unittest.TestCase):
     @classmethod
@@ -345,6 +421,30 @@ class SettingsEmulatorUITests(unittest.TestCase):
         self.assertEqual(page2._current_backend(), BACKEND_GPG)
         self.assertEqual(load_window_selection().normalized_backend(), BACKEND_GPG)
         self.assertFalse(load_window_selection().is_set())
+
+    def test_settings_apkstart_preset_sets_port_5044_and_persists(self):
+        from app.ui.qt.pages.settings import SettingsPage
+
+        page = SettingsPage()
+        page._backend_combo.setCurrentIndex(page._backend_combo.findData(BACKEND_ADB))
+        page._adb_preset_combo.setCurrentIndex(page._adb_preset_combo.findData('apkstart'))
+
+        self.assertEqual(page._adb_port_edit.text(), '5044')
+        self.assertEqual(page._adb_endpoint_edit.text(), '')
+        page._populate_adb_devices([AdbDevice(serial='emulator-5554', state='device', model='sdk_gphone64_x86_64')])
+        page._on_adb_use()
+
+        saved = load_window_selection()
+        self.assertEqual(saved.normalized_backend(), BACKEND_ADB)
+        self.assertEqual(saved.emulator_preset, 'apkstart')
+        self.assertEqual(saved.adb_server_port, 5044)
+        self.assertEqual(saved.adb_serial, 'emulator-5554')
+        self.assertEqual(saved.adb_endpoint, '')
+
+        reloaded = SettingsPage()
+        self.assertEqual(reloaded._current_adb_preset(), 'apkstart')
+        self.assertEqual(reloaded._adb_port_edit.text(), '5044')
+        self.assertEqual(reloaded._adb_endpoint_edit.text(), '')
 
     def test_custom_window_selection_round_trip(self):
         from app.services.window import DescendantInfo

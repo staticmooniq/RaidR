@@ -10,7 +10,13 @@ from PySide6.QtWidgets import (
 )
 from app import __version__
 from app.config import resolve_aspect_key
-from app.services.adb import AdbService, EMULATOR_PRESETS, find_adb_executable, normalize_endpoint
+from app.services.adb import (
+    AdbService,
+    EMULATOR_PRESETS,
+    adb_server_port_for_preset,
+    find_adb_executable,
+    normalize_endpoint,
+)
 from app.services.display import DisplayService
 from app.services.updater import UpdateCheckerThread, UpdateInfo
 from app.services.window import DescendantInfo, TOP_LEVEL_SURFACE_TOKEN, WindowCandidate, WindowService
@@ -445,7 +451,7 @@ class SettingsPage(QWidget):
         mode_row.addWidget(mode_lbl)
         self._backend_combo = QComboBox()
         self._backend_combo.addItem('Google Play Games (PC) — Default', BACKEND_GPG)
-        self._backend_combo.addItem('Android Emulator (ADB) — BlueStacks / LDPlayer / Nox / MEmu / MuMu', BACKEND_ADB)
+        self._backend_combo.addItem('Android Emulator (ADB) — BlueStacks / LDPlayer / Nox / MEmu / MuMu / ApkStart', BACKEND_ADB)
         self._backend_combo.addItem('Other Emulator Window (Win32)', BACKEND_CUSTOM_WINDOW)
         self._backend_combo.currentIndexChanged.connect(self._on_backend_changed)
         mode_row.addWidget(self._backend_combo, stretch=1)
@@ -532,7 +538,10 @@ class SettingsPage(QWidget):
         adb_layout.setContentsMargins(0, 0, 0, 0)
         adb_layout.setSpacing(SPACING['sm'])
 
-        adb_hint = QLabel('Connect to BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu, or any Android device with ADB enabled in emulator settings. Set emulator resolution to 16:9 (e.g. 1920×1080 or 2560×1440) or 16:10.')
+        adb_hint = QLabel(
+            'Connect to BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu, ApkStart, or any Android device with ADB enabled. '
+            'Set emulator resolution to 16:9 (e.g. 1280×720, 1920×1080, 2560×1440) or 16:10.'
+        )
         adb_hint.setWordWrap(True)
         adb_hint.setStyleSheet(f"color: {TOKENS['text_muted']};")
         adb_layout.addWidget(adb_hint)
@@ -561,7 +570,12 @@ class SettingsPage(QWidget):
         adb_path_row.addWidget(self._btn_adb_autofind)
         adb_grid.addLayout(adb_path_row, 1, 1)
 
-        adb_grid.addWidget(QLabel('Address (host:port):'), 2, 0)
+        adb_grid.addWidget(QLabel('ADB server port:'), 2, 0)
+        self._adb_port_edit = QLineEdit()
+        self._adb_port_edit.setPlaceholderText('5037 (default) — 5044 for ApkStart')
+        adb_grid.addWidget(self._adb_port_edit, 2, 1)
+
+        adb_grid.addWidget(QLabel('Address (host:port):'), 3, 0)
         adb_ep_row = QHBoxLayout()
         adb_ep_row.setSpacing(SPACING['xs'])
         self._adb_endpoint_edit = QLineEdit()
@@ -573,9 +587,9 @@ class SettingsPage(QWidget):
         self._btn_adb_scan = neutral_button('Scan Ports', parent=card)
         self._btn_adb_scan.clicked.connect(self._on_adb_scan)
         adb_ep_row.addWidget(self._btn_adb_scan)
-        adb_grid.addLayout(adb_ep_row, 2, 1)
+        adb_grid.addLayout(adb_ep_row, 3, 1)
 
-        adb_grid.addWidget(QLabel('Device:'), 3, 0)
+        adb_grid.addWidget(QLabel('Device:'), 4, 0)
         adb_dev_row = QHBoxLayout()
         adb_dev_row.setSpacing(SPACING['xs'])
         self._adb_device_combo = QComboBox()
@@ -583,7 +597,7 @@ class SettingsPage(QWidget):
         self._btn_adb_refresh = neutral_button('Refresh', parent=card)
         self._btn_adb_refresh.clicked.connect(lambda _c=False: self._refresh_adb_devices(quiet=False))
         adb_dev_row.addWidget(self._btn_adb_refresh)
-        adb_grid.addLayout(adb_dev_row, 3, 1)
+        adb_grid.addLayout(adb_dev_row, 4, 1)
 
         adb_layout.addLayout(adb_grid)
 
@@ -833,10 +847,9 @@ class SettingsPage(QWidget):
                 self._adb_preset_combo.setCurrentIndex(p_idx)
 
             self._adb_path_edit.setText(saved.adb_path)
-            detected_adb = find_adb_executable('')
-            self._adb_path_edit.setPlaceholderText(
-                f'Auto-detected: {detected_adb}' if detected_adb else 'Leave blank to auto-detect adb.exe'
-            )
+            eff_port = saved.adb_server_port or adb_server_port_for_preset(preset_key)
+            self._adb_port_edit.setText(str(eff_port) if eff_port > 0 else '')
+            self._apply_adb_preset_hints(preset_key)
 
             default_ep = str(EMULATOR_PRESETS.get(preset_key, EMULATOR_PRESETS['auto']).get('default_endpoint', '127.0.0.1:5555'))
             self._adb_endpoint_edit.setText(saved.adb_endpoint or default_ep)
@@ -883,10 +896,7 @@ class SettingsPage(QWidget):
             self._refresh_windows()
             self._window_status.setText('Select your emulator window below, pick a target surface, and click "Use selected".')
         elif backend == BACKEND_ADB:
-            detected_adb = find_adb_executable('')
-            self._adb_path_edit.setPlaceholderText(
-                f'Auto-detected: {detected_adb}' if detected_adb else 'Leave blank to auto-detect adb.exe'
-            )
+            self._apply_adb_preset_hints(self._current_adb_preset())
             self._refresh_adb_devices(quiet=True)
 
     def _selected_candidate(self):
@@ -1143,19 +1153,47 @@ class SettingsPage(QWidget):
 
     # --- ADB handlers ---
 
+    def _current_adb_preset(self) -> str:
+        return str(self._adb_preset_combo.currentData() or 'auto')
+
+    def _current_adb_server_port(self) -> int:
+        raw = self._adb_port_edit.text().strip() if hasattr(self, '_adb_port_edit') else ''
+        if raw:
+            try:
+                val = int(raw)
+                if 1 <= val <= 65535:
+                    return val
+            except ValueError:
+                pass
+        return adb_server_port_for_preset(self._current_adb_preset())
+
+    def _apply_adb_preset_hints(self, preset_key: str):
+        detected_adb = find_adb_executable('', preset_key=preset_key)
+        self._adb_path_edit.setPlaceholderText(
+            f'Auto-detected: {detected_adb}' if detected_adb else 'Leave blank to auto-detect adb.exe'
+        )
+        if preset_key == 'apkstart':
+            self._adb_endpoint_edit.setPlaceholderText('Not needed for ApkStart (uses emulator-5554 on port 5044)')
+        else:
+            self._adb_endpoint_edit.setPlaceholderText('127.0.0.1:5555')
+
     def _adb_configured_path(self) -> str:
         return self._adb_path_edit.text().strip()
 
     def _on_adb_preset_changed(self):
         if getattr(self, '_loading_window_ui', False):
             return
-        key = str(self._adb_preset_combo.currentData() or 'auto')
+        key = self._current_adb_preset()
         preset = EMULATOR_PRESETS.get(key, EMULATOR_PRESETS['auto'])
         new_ep = str(preset.get('default_endpoint', '') or '')
         cur_ep = self._adb_endpoint_edit.text().strip()
         known_defaults = {str(v.get('default_endpoint', '') or '') for v in EMULATOR_PRESETS.values()}
-        if (not cur_ep or cur_ep in known_defaults) and new_ep:
+        if not cur_ep or cur_ep in known_defaults:
             self._adb_endpoint_edit.setText(new_ep)
+        preset_port = adb_server_port_for_preset(key)
+        self._adb_port_edit.setText(str(preset_port) if preset_port > 0 else '')
+        self._apply_adb_preset_hints(key)
+        self._refresh_adb_devices(quiet=True)
 
     def _on_adb_browse(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -1169,7 +1207,7 @@ class SettingsPage(QWidget):
             self._refresh_adb_devices(quiet=False)
 
     def _on_adb_autofind(self):
-        found = find_adb_executable('')
+        found = find_adb_executable('', preset_key=self._current_adb_preset())
         if found:
             self._adb_path_edit.setText(found)
             self._window_status.setText(f'Found ADB: {found}')
@@ -1192,13 +1230,15 @@ class SettingsPage(QWidget):
             self._adb_device_combo.blockSignals(False)
 
     def _refresh_adb_devices(self, *, quiet: bool = False):
-        exe = find_adb_executable(self._adb_configured_path())
+        preset_key = self._current_adb_preset()
+        server_port = self._current_adb_server_port()
+        exe = find_adb_executable(self._adb_configured_path(), preset_key=preset_key)
         if not exe:
             self._adb_device_combo.clear()
             if not quiet:
                 self._window_status.setText('ADB executable not found. Use Browse… or install Android platform-tools / an emulator with ADB.')
             return
-        devices, err = self._adb.list_devices(configured_path=exe)
+        devices, err = self._adb.list_devices(configured_path=exe, server_port=server_port, preset_key=preset_key)
         if err:
             if not quiet:
                 self._window_status.setText(f'ADB error: {err}')
@@ -1211,33 +1251,45 @@ class SettingsPage(QWidget):
                 self._window_status.setText(f'Found {len(online)} online ADB device(s). Click "Test" or "Use ADB Emulator".')
             elif devices:
                 self._window_status.setText(f'Found {len(devices)} ADB device(s), none online yet (check authorization/ADB toggle in emulator).')
+            elif preset_key == 'apkstart':
+                self._window_status.setText('No ApkStart device detected on ADB server port 5044. Launch Clash of Clans in ApkStart first, then click Refresh.')
             else:
                 self._window_status.setText('No ADB devices detected. Enter host:port and click "Connect", or click "Scan Ports".')
 
     def _on_adb_connect(self):
+        preset_key = self._current_adb_preset()
+        server_port = self._current_adb_server_port()
         ep = normalize_endpoint(self._adb_endpoint_edit.text())
         if not ep:
-            self._window_status.setText('Enter an ADB address like 127.0.0.1:5555.')
+            if preset_key == 'apkstart':
+                self._window_status.setText('ApkStart uses emulator-5554 on ADB server port 5044 directly (no host:port connect needed) — click Refresh or Scan Ports.')
+            else:
+                self._window_status.setText('Enter an ADB address like 127.0.0.1:5555.')
             return
         self._adb_endpoint_edit.setText(ep)
-        exe = find_adb_executable(self._adb_configured_path())
+        exe = find_adb_executable(self._adb_configured_path(), preset_key=preset_key)
         if not exe:
             self._window_status.setText('ADB executable not found. Browse to adb.exe first.')
             return
-        ok, msg = self._adb.connect(ep, configured_path=exe)
-        devices, _ = self._adb.list_devices(configured_path=exe)
+        ok, msg = self._adb.connect(ep, configured_path=exe, server_port=server_port, preset_key=preset_key)
+        devices, _ = self._adb.list_devices(configured_path=exe, server_port=server_port, preset_key=preset_key)
         self._populate_adb_devices(devices, select_serial=ep if ok else '')
         self._window_status.setText(msg)
         if ok:
             self._save_adb_selection(serial_override=ep)
 
     def _on_adb_scan(self):
-        exe = find_adb_executable(self._adb_configured_path())
+        preset_key = self._current_adb_preset()
+        server_port = self._current_adb_server_port()
+        exe = find_adb_executable(self._adb_configured_path(), preset_key=preset_key)
         if not exe:
             self._window_status.setText('ADB executable not found. Browse to adb.exe first.')
             return
-        preset_key = str(self._adb_preset_combo.currentData() or 'auto')
-        devices, connected_eps, err = self._adb.scan_emulator_ports(preset_key=preset_key, configured_path=exe)
+        devices, connected_eps, err = self._adb.scan_emulator_ports(
+            preset_key=preset_key,
+            configured_path=exe,
+            server_port=server_port,
+        )
         if err:
             self._window_status.setText(f'ADB scan failed: {err}')
             return
@@ -1246,30 +1298,40 @@ class SettingsPage(QWidget):
         self._populate_adb_devices(devices, select_serial=preferred)
         if online:
             self._window_status.setText(f'Connected/found {len(online)} ADB device(s): {", ".join(d.serial for d in online)}. Click "Test" then "Use ADB Emulator".')
+        elif preset_key == 'apkstart':
+            self._window_status.setText('No ApkStart device found on ADB server port 5044. Launch Clash of Clans in ApkStart first, then click Scan Ports.')
         else:
             self._window_status.setText('No listening emulator ADB ports found. Make sure ADB debugging is enabled inside your emulator settings.')
 
     def _on_adb_test(self):
-        exe = find_adb_executable(self._adb_configured_path())
+        preset_key = self._current_adb_preset()
+        server_port = self._current_adb_server_port()
+        exe = find_adb_executable(self._adb_configured_path(), preset_key=preset_key)
         if not exe:
             self._window_status.setText('ADB executable not found.')
             return
         serial = str(self._adb_device_combo.currentData() or '').strip()
         ep = normalize_endpoint(self._adb_endpoint_edit.text())
-        resolved = self._adb.ensure_device_online(serial=serial, endpoint=ep, configured_path=exe)
+        resolved = self._adb.ensure_device_online(
+            serial=serial,
+            endpoint=ep,
+            configured_path=exe,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         if not resolved:
             self._window_status.setText('ADB device is offline or unreachable. Start the emulator and click Connect / Scan Ports.')
             return
-        frame = self._adb.screenshot(resolved, configured_path=exe)
+        frame = self._adb.screenshot(resolved, configured_path=exe, server_port=server_port, preset_key=preset_key)
         if WindowService.is_blank_frame(frame):
             self._window_status.setText(f'Connected to {resolved}, but screencap returned a blank/failed frame.')
             return
         h, w = frame.shape[:2]
         lines = [f'ADB capture {resolved}: {self._aspect_label(w, h)}']
-        touch = self._adb._get_touch_device(resolved, configured_path=exe)
+        touch = self._adb._get_touch_device(resolved, configured_path=exe, server_port=server_port, preset_key=preset_key)
         lines.append('Multi-touch zoom: OK' if touch else 'Multi-touch zoom: not detected (tap/swipe still work)')
         if resolve_aspect_key(w, h) is None:
-            lines.append('Aspect ratio unsupported — set emulator resolution to 16:9 (e.g. 1920x1080) or 16:10.')
+            lines.append('Aspect ratio unsupported — set emulator resolution to 16:9 (e.g. 1280x720 or 1920x1080) or 16:10.')
         else:
             lines.append('ADB emulator ready! Click "Use ADB Emulator" to save.')
         self._window_status.setText('\n'.join(lines))
@@ -1277,16 +1339,18 @@ class SettingsPage(QWidget):
     def _save_adb_selection(self, *, serial_override: str = ''):
         serial = (serial_override or str(self._adb_device_combo.currentData() or '')).strip()
         ep = normalize_endpoint(self._adb_endpoint_edit.text())
-        if not serial and not ep:
+        preset_key = self._current_adb_preset()
+        server_port = self._current_adb_server_port()
+        if not serial and not ep and not (preset_key == 'apkstart' and server_port > 0):
             self._window_status.setText('Connect or select an ADB device first.')
             return False
-        preset_key = str(self._adb_preset_combo.currentData() or 'auto')
         sel = WindowSelection(
             backend=BACKEND_ADB,
             adb_path=self._adb_configured_path(),
-            adb_serial=serial or ep,
+            adb_serial=serial or ep or ('emulator-5554' if preset_key == 'apkstart' else ''),
             adb_endpoint=ep,
             emulator_preset=preset_key,
+            adb_server_port=server_port,
         )
         save_window_selection(sel)
         self._window_status.setText(f'Saved ADB emulator: {sel.adb_serial}. Press Test to verify.')

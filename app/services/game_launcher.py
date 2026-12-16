@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 from typing import Tuple
-from app.services.adb import AdbService
+from app.services.adb import AdbService, adb_server_port_for_preset
 from app.utils.logger import setup_logger
 from app.utils.window_settings_store import BACKEND_ADB, BACKEND_CUSTOM_WINDOW, load_window_selection
 
@@ -34,7 +34,8 @@ def launch_clash_of_clans() -> Tuple[bool, str]:
     backend = selection.normalized_backend()
 
     if backend == BACKEND_ADB:
-        adb = AdbService()
+        server_port = selection.adb_server_port or adb_server_port_for_preset(selection.emulator_preset)
+        adb = AdbService(server_port=server_port, preset_key=selection.emulator_preset)
         serial = adb.ensure_device_online(
             serial=selection.adb_serial,
             endpoint=selection.adb_endpoint,

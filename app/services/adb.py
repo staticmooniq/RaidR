@@ -1,9 +1,10 @@
 '''Android Debug Bridge (ADB) service for connecting RaidR to Android emulators.
 
-Supports BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu Player, Android Studio Emulator,
-and USB/Wi-Fi Android devices when selected in Settings.
+Supports BlueStacks, LDPlayer, NoxPlayer, MEmu, MuMu Player, ApkStart,
+Android Studio Emulator, and USB/Wi-Fi Android devices when selected in Settings.
 '''
 from __future__ import annotations
+import json
 import os
 import re
 import shutil
@@ -27,36 +28,49 @@ EMULATOR_PRESETS: Dict[str, Dict[str, object]] = {
     'auto': {
         'label': 'Auto / Custom ADB',
         'default_endpoint': '127.0.0.1:5555',
+        'adb_server_port': 0,
         'ports': (5555, 5557, 5565, 5575, 62001, 21503, 16384, 7555),
         'window_classes': (),
+    },
+    'apkstart': {
+        'label': 'ApkStart (QEMU / Android 14)',
+        'default_endpoint': '',
+        'adb_server_port': 5044,
+        'ports': (),
+        'window_classes': ('Qt653QWindowIcon', 'subWin'),
     },
     'bluestacks': {
         'label': 'BlueStacks',
         'default_endpoint': '127.0.0.1:5555',
+        'adb_server_port': 0,
         'ports': (5555, 5565, 5575, 5585),
         'window_classes': ('BlueStacksApp', 'Qt5154QWindowOwnDCIcon', 'Qt5QWindowOwnDCIcon', '_ctl.Window'),
     },
     'ldplayer': {
         'label': 'LDPlayer',
         'default_endpoint': '127.0.0.1:5555',
+        'adb_server_port': 0,
         'ports': (5555, 5557, 5559),
         'window_classes': ('RenderWindow', 'subWin'),
     },
     'nox': {
         'label': 'NoxPlayer',
         'default_endpoint': '127.0.0.1:62001',
+        'adb_server_port': 0,
         'ports': (62001, 62025, 62026),
         'window_classes': ('ScreenBoardClassWindow', 'QWidgetClassWindow'),
     },
     'memu': {
         'label': 'MEmu',
         'default_endpoint': '127.0.0.1:21503',
+        'adb_server_port': 0,
         'ports': (21503, 21513, 21523),
         'window_classes': ('RenderWindow', 'MainWindow'),
     },
     'mumu': {
         'label': 'MuMu Player',
         'default_endpoint': '127.0.0.1:16384',
+        'adb_server_port': 0,
         'ports': (16384, 7555, 16416),
         'window_classes': ('nemuwin', 'canvas'),
     },
@@ -72,6 +86,7 @@ CUSTOM_WINDOW_SURFACE_HINTS: Tuple[str, ...] = (
     'SDL_app',
     'Qt5154QWindowOwnDCIcon',
     'Qt5QWindowOwnDCIcon',
+    'Qt653QWindowIcon',
 )
 
 
@@ -107,9 +122,61 @@ class TouchDeviceInfo:
     type_b: bool
 
 
+def adb_server_port_for_preset(preset_key: str) -> int:
+    '''Return the preset's isolated ADB server port (0 means default 5037).'''
+    preset = EMULATOR_PRESETS.get(preset_key, {})
+    try:
+        port = int(preset.get('adb_server_port', 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
+def _apkstart_adb_paths() -> List[Path]:
+    '''Candidate ``adb.exe`` paths inside an ApkStart installation or migrated dataDir.'''
+    candidates: List[Path] = []
+    roaming = os.environ.get('APPDATA', '')
+    local = os.environ.get('LOCALAPPDATA', '')
+    user = os.environ.get('USERPROFILE', '')
+
+    data_roots: List[Path] = []
+    if roaming:
+        app_root = Path(roaming) / 'apkstart'
+        settings_file = app_root / 'settings.json'
+        try:
+            if settings_file.is_file():
+                cfg = json.loads(settings_file.read_text(encoding='utf-8'))
+                if isinstance(cfg, dict):
+                    for key in ('dataDir', 'runtimeDir', 'runtimePath'):
+                        val = str(cfg.get(key, '') or '').strip()
+                        if val:
+                            data_roots.append(Path(val))
+        except (OSError, json.JSONDecodeError):
+            pass
+        data_roots.append(app_root)
+
+    if local:
+        data_roots.extend([
+            Path(local) / 'apkstart',
+            Path(local) / 'Programs' / 'apkstart',
+        ])
+    if user:
+        data_roots.append(Path(user) / 'apkstart')
+
+    seen: set[Path] = set()
+    for root in data_roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        candidates.extend([
+            root / 'runtime' / 'platform-tools' / 'adb.exe',
+            root / 'platform-tools' / 'adb.exe',
+        ])
+    return candidates
+
+
 def _candidate_adb_paths() -> List[Path]:
     candidates: List[Path] = []
-    env_vars = ('LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)', 'USERPROFILE', 'SystemDrive')
     local = os.environ.get('LOCALAPPDATA', '')
     pf = os.environ.get('ProgramFiles', r'C:\Program Files')
     pf86 = os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')
@@ -140,12 +207,12 @@ def _candidate_adb_paths() -> List[Path]:
             r / 'Netease' / 'MuMuPlayer-12.0' / 'shell' / 'adb.exe',
             r / 'MuMu' / 'emulator' / 'nemu' / 'vmonitor' / 'bin' / 'adb_server.exe',
         ])
-    del env_vars
+    candidates.extend(_apkstart_adb_paths())
     return candidates
 
 
-def find_adb_executable(configured_path: str = '') -> Optional[str]:
-    '''Resolve an ADB executable path from explicit setting, PATH, or common emulator installs.'''
+def find_adb_executable(configured_path: str = '', *, preset_key: str = '') -> Optional[str]:
+    '''Resolve an ADB executable path from explicit setting, preset runtime, PATH, or common installs.'''
     cfg = str(configured_path or '').strip()
     if cfg:
         p = Path(cfg)
@@ -154,6 +221,11 @@ def find_adb_executable(configured_path: str = '') -> Optional[str]:
         resolved = shutil.which(cfg)
         if resolved:
             return resolved
+
+    if preset_key == 'apkstart':
+        for cand in _apkstart_adb_paths():
+            if cand.is_file():
+                return str(cand)
 
     on_path = shutil.which('adb')
     if on_path:
@@ -411,12 +483,21 @@ def build_pinch_shell_script(
 class AdbService:
     '''Stateless + lightly cached wrapper around ``adb`` CLI commands.'''
 
-    def __init__(self):
+    def __init__(self, server_port: int = 0, preset_key: str = ''):
         self._touch_cache: Dict[str, Optional[TouchDeviceInfo]] = {}
         self._touch_warned: set[str] = set()
+        self.server_port: int = int(server_port or 0)
+        self.preset_key: str = str(preset_key or '')
 
-    def executable(self, configured_path: str = '') -> Optional[str]:
-        return find_adb_executable(configured_path)
+    def executable(self, configured_path: str = '', *, preset_key: str = '') -> Optional[str]:
+        return find_adb_executable(configured_path, preset_key=preset_key or self.preset_key)
+
+    def _effective_port(self, server_port: int = 0, preset_key: str = '') -> int:
+        if server_port and 1 <= int(server_port) <= 65535:
+            return int(server_port)
+        if self.server_port and 1 <= int(self.server_port) <= 65535:
+            return int(self.server_port)
+        return adb_server_port_for_preset(preset_key or self.preset_key)
 
     def _run(
         self,
@@ -425,8 +506,10 @@ class AdbService:
         configured_path: str = '',
         serial: str = '',
         timeout: float = 8.0,
+        server_port: int = 0,
+        preset_key: str = '',
     ) -> Tuple[int, bytes, str]:
-        exe = self.executable(configured_path)
+        exe = self.executable(configured_path, preset_key=preset_key)
         if not exe:
             return (-1, b'', 'ADB executable not found.')
 
@@ -435,11 +518,18 @@ class AdbService:
             cmd.extend(['-s', serial])
         cmd.extend(args)
 
+        eff_port = self._effective_port(server_port, preset_key)
+        env = None
+        if eff_port > 0:
+            env = os.environ.copy()
+            env['ANDROID_ADB_SERVER_PORT'] = str(eff_port)
+
         try:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 timeout=timeout,
+                env=env,
                 creationflags=_SUBPROCESS_FLAGS,
             )
             err = proc.stderr.decode('utf-8', errors='replace').strip()
@@ -449,30 +539,68 @@ class AdbService:
         except OSError as exc:
             return (-1, b'', str(exc))
 
-    def list_devices(self, configured_path: str = '') -> Tuple[List[AdbDevice], Optional[str]]:
-        rc, out, err = self._run(['devices', '-l'], configured_path=configured_path, timeout=6.0)
+    def list_devices(
+        self,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Tuple[List[AdbDevice], Optional[str]]:
+        rc, out, err = self._run(
+            ['devices', '-l'],
+            configured_path=configured_path,
+            timeout=6.0,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         if rc != 0:
             msg = err or out.decode('utf-8', errors='replace').strip() or 'Could not query ADB devices.'
             return ([], msg)
         text = out.decode('utf-8', errors='replace')
         return (parse_adb_devices(text), None)
 
-    def connect(self, endpoint: str, configured_path: str = '') -> Tuple[bool, str]:
+    def connect(
+        self,
+        endpoint: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Tuple[bool, str]:
         ep = normalize_endpoint(endpoint)
         if not ep:
             return (False, 'Enter an ADB host:port (e.g. 127.0.0.1:5555).')
-        rc, out, err = self._run(['connect', ep], configured_path=configured_path, timeout=6.0)
+        rc, out, err = self._run(
+            ['connect', ep],
+            configured_path=configured_path,
+            timeout=6.0,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         text = (out.decode('utf-8', errors='replace') + '\n' + err).strip()
         lower = text.lower()
         if rc == 0 and ('connected to' in lower or 'already connected' in lower) and 'cannot connect' not in lower and 'unable to connect' not in lower:
             return (True, text or f'Connected to {ep}')
         return (False, text or f'Could not connect to {ep}')
 
-    def disconnect(self, endpoint: str, configured_path: str = '') -> Tuple[bool, str]:
+    def disconnect(
+        self,
+        endpoint: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Tuple[bool, str]:
         ep = normalize_endpoint(endpoint)
         if not ep:
             return (False, 'No endpoint specified.')
-        rc, out, err = self._run(['disconnect', ep], configured_path=configured_path, timeout=5.0)
+        rc, out, err = self._run(
+            ['disconnect', ep],
+            configured_path=configured_path,
+            timeout=5.0,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         text = (out.decode('utf-8', errors='replace') + '\n' + err).strip()
         return (rc == 0, text)
 
@@ -484,29 +612,54 @@ class AdbService:
         except OSError:
             return False
 
-    def scan_emulator_ports(self, preset_key: str = 'auto', configured_path: str = '') -> Tuple[List[AdbDevice], List[str], Optional[str]]:
+    def scan_emulator_ports(
+        self,
+        preset_key: str = 'auto',
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+    ) -> Tuple[List[AdbDevice], List[str], Optional[str]]:
         '''Probe open local emulator ADB ports, connect to them, and list devices.'''
-        exe = self.executable(configured_path)
+        eff_preset = preset_key or self.preset_key or 'auto'
+        eff_port = self._effective_port(server_port, eff_preset)
+        exe = self.executable(configured_path, preset_key=eff_preset)
         if not exe:
             return ([], [], 'ADB executable not found.')
 
-        preset = EMULATOR_PRESETS.get(preset_key, EMULATOR_PRESETS['auto'])
+        preset = EMULATOR_PRESETS.get(eff_preset, EMULATOR_PRESETS['auto'])
         ports = preset.get('ports', EMULATOR_PRESETS['auto']['ports'])
         notes: List[str] = []
         for port in ports:  # type: ignore[union-attr]
             if self._is_port_open('127.0.0.1', int(port)):
-                ok, msg = self.connect(f'127.0.0.1:{port}', configured_path=exe)
+                ok, msg = self.connect(
+                    f'127.0.0.1:{port}',
+                    configured_path=exe,
+                    server_port=eff_port,
+                    preset_key=eff_preset,
+                )
                 if ok:
                     notes.append(f'127.0.0.1:{port}')
                 else:
                     logger.debug('Port %s open but adb connect failed: %s', port, msg)
 
-        devices, err = self.list_devices(configured_path=exe)
+        devices, err = self.list_devices(configured_path=exe, server_port=eff_port, preset_key=eff_preset)
         return (devices, notes, err)
 
-    def ensure_device_online(self, serial: str = '', endpoint: str = '', configured_path: str = '') -> Optional[str]:
+    def ensure_device_online(
+        self,
+        serial: str = '',
+        endpoint: str = '',
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Optional[str]:
         '''Verify target ADB device is online, trying ``connect(endpoint)`` if needed. Returns resolved serial or None.'''
-        devices, err = self.list_devices(configured_path=configured_path)
+        devices, err = self.list_devices(
+            configured_path=configured_path,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         if err:
             logger.warning('ADB list_devices failed: %s', err)
             return None
@@ -524,9 +677,18 @@ class AdbService:
             for d in online:
                 if d.serial == ep:
                     return d.serial
-            ok, _ = self.connect(ep, configured_path=configured_path)
+            ok, _ = self.connect(
+                ep,
+                configured_path=configured_path,
+                server_port=server_port,
+                preset_key=preset_key,
+            )
             if ok:
-                devices, _ = self.list_devices(configured_path=configured_path)
+                devices, _ = self.list_devices(
+                    configured_path=configured_path,
+                    server_port=server_port,
+                    preset_key=preset_key,
+                )
                 online = [d for d in devices if d.is_online]
                 for d in online:
                     if d.serial == wanted or d.serial == ep:
@@ -536,7 +698,14 @@ class AdbService:
             return online[0].serial
         return None
 
-    def screenshot(self, serial: str, configured_path: str = '') -> Optional[np.ndarray]:
+    def screenshot(
+        self,
+        serial: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Optional[np.ndarray]:
         if not serial:
             return None
         rc, out, _err = self._run(
@@ -544,6 +713,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=8.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         if rc == 0:
             frame = decode_screencap_bytes(out)
@@ -555,6 +726,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=8.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         if rc != 0:
             logger.warning('ADB screencap failed on %s: %s', serial, err)
@@ -564,9 +737,21 @@ class AdbService:
             logger.warning('ADB screencap returned undecodable bytes (%d bytes) on %s', len(out), serial)
         return frame
 
-    def get_screen_size(self, serial: str, configured_path: str = '') -> Optional[Tuple[int, int]]:
+    def get_screen_size(
+        self,
+        serial: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Optional[Tuple[int, int]]:
         '''Return current ``(width, height)`` in the active orientation.'''
-        frame = self.screenshot(serial, configured_path=configured_path)
+        frame = self.screenshot(
+            serial,
+            configured_path=configured_path,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         if frame is not None:
             h, w = frame.shape[:2]
             if w > 0 and h > 0:
@@ -577,12 +762,23 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=4.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         if rc == 0:
             return parse_wm_size(out.decode('utf-8', errors='replace'))
         return None
 
-    def tap(self, serial: str, x: int, y: int, configured_path: str = '') -> bool:
+    def tap(
+        self,
+        serial: str,
+        x: int,
+        y: int,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> bool:
         if not serial:
             return False
         rc, _, err = self._run(
@@ -590,6 +786,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=5.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         if rc != 0:
             logger.debug('ADB tap failed on %s: %s', serial, err)
@@ -605,6 +803,9 @@ class AdbService:
         y2: int,
         duration_ms: int = 300,
         configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
     ) -> bool:
         if not serial:
             return False
@@ -614,6 +815,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=max(5.0, dur / 1000.0 + 3.0),
+            server_port=server_port,
+            preset_key=preset_key,
         )
         if rc != 0:
             logger.debug('ADB swipe failed on %s: %s', serial, err)
@@ -630,6 +833,8 @@ class AdbService:
         upward: bool = False,
         screen_size: Optional[Tuple[int, int]] = None,
         configured_path: str = '',
+        server_port: int = 0,
+        preset_key: str = '',
     ) -> bool:
         if not serial:
             return False
@@ -645,11 +850,28 @@ class AdbService:
         y_start, y_end = (y_top, y_bot) if upward else (y_bot, y_top)
         ok = True
         for _ in range(swipes):
-            if not self.swipe(serial, cx, y_start, cx, y_end, duration_ms=260, configured_path=configured_path):
+            if not self.swipe(
+                serial,
+                cx,
+                y_start,
+                cx,
+                y_end,
+                duration_ms=260,
+                configured_path=configured_path,
+                server_port=server_port,
+                preset_key=preset_key,
+            ):
                 ok = False
         return ok
 
-    def _get_touch_device(self, serial: str, configured_path: str = '') -> Optional[TouchDeviceInfo]:
+    def _get_touch_device(
+        self,
+        serial: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Optional[TouchDeviceInfo]:
         if serial in self._touch_cache:
             return self._touch_cache[serial]
         rc, out, _ = self._run(
@@ -657,6 +879,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=5.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         info = parse_getevent_touch_device(out.decode('utf-8', errors='replace')) if rc == 0 else None
         self._touch_cache[serial] = info
@@ -672,10 +896,17 @@ class AdbService:
         upward: bool = False,
         screen_size: Optional[Tuple[int, int]] = None,
         configured_path: str = '',
+        server_port: int = 0,
+        preset_key: str = '',
     ) -> bool:
         if not serial:
             return False
-        touch = self._get_touch_device(serial, configured_path=configured_path)
+        touch = self._get_touch_device(
+            serial,
+            configured_path=configured_path,
+            server_port=server_port,
+            preset_key=preset_key,
+        )
         if touch is None:
             if serial not in self._touch_warned:
                 self._touch_warned.add(serial)
@@ -692,6 +923,8 @@ class AdbService:
                 configured_path=configured_path,
                 serial=serial,
                 timeout=6.0,
+                server_port=server_port,
+                preset_key=preset_key,
             )
             if rc != 0:
                 logger.debug('ADB pinch zoom failed on %s: %s', serial, err)
@@ -699,7 +932,14 @@ class AdbService:
                 break
         return ok
 
-    def launch_clash(self, serial: str, configured_path: str = '') -> Tuple[bool, str]:
+    def launch_clash(
+        self,
+        serial: str,
+        configured_path: str = '',
+        *,
+        server_port: int = 0,
+        preset_key: str = '',
+    ) -> Tuple[bool, str]:
         if not serial:
             return (False, 'No ADB device selected.')
         rc, out, err = self._run(
@@ -707,6 +947,8 @@ class AdbService:
             configured_path=configured_path,
             serial=serial,
             timeout=8.0,
+            server_port=server_port,
+            preset_key=preset_key,
         )
         text = (out.decode('utf-8', errors='replace') + '\n' + err).strip()
         if rc == 0 and 'no activities found' not in text.lower():
