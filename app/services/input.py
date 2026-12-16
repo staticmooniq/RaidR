@@ -1,4 +1,5 @@
 import ctypes
+from ctypes import wintypes
 import time
 import random
 import math
@@ -38,6 +39,10 @@ class InputService:
         serial = str(getattr(self.window_service, 'adb_serial', '') or '')
         adb_path = str(getattr(self.window_service, 'adb_path', '') or '')
         return (serial, adb_path)
+
+    def _adb_server_port(self) -> int:
+        raw = getattr(self.window_service, 'adb_server_port', 0)
+        return int(raw) if isinstance(raw, int) and raw > 0 else 0
 
     def _clamp_to_capture(self, x, y):
         '''Clamp coordinates into the current captured target rectangle.'''
@@ -106,7 +111,11 @@ class InputService:
             tracer.record_action('click', xc, yc)
         if self._is_adb_mode():
             serial, adb_path = self._adb_serial_and_path()
-            self._adb_service().tap(serial, xc, yc, configured_path=adb_path)
+            sp = self._adb_server_port()
+            kwargs = {'configured_path': adb_path}
+            if sp > 0:
+                kwargs['server_port'] = sp
+            self._adb_service().tap(serial, xc, yc, **kwargs)
             return None
         hwnd = self.window_service.hwnd
         lparam = self._make_lparam(xc, yc)
@@ -144,7 +153,11 @@ class InputService:
             if self._adb_drag_start is not None and not self._adb_drag_moved:
                 (xc, yc) = self._clamp_to_capture(x, y)
                 serial, adb_path = self._adb_serial_and_path()
-                self._adb_service().tap(serial, xc, yc, configured_path=adb_path)
+                sp = self._adb_server_port()
+                kwargs = {'configured_path': adb_path}
+                if sp > 0:
+                    kwargs['server_port'] = sp
+                self._adb_service().tap(serial, xc, yc, **kwargs)
             self._adb_drag_start = None
             self._adb_drag_moved = False
             return None
@@ -176,7 +189,11 @@ class InputService:
             self._emit_touch_feedback(ex, ey)
             serial, adb_path = self._adb_serial_and_path()
             dur_ms = max(80, int(round(float(duration) * 1000)))
-            self._adb_service().swipe(serial, sx, sy, ex, ey, duration_ms=dur_ms, configured_path=adb_path)
+            sp = self._adb_server_port()
+            kwargs = {'duration_ms': dur_ms, 'configured_path': adb_path}
+            if sp > 0:
+                kwargs['server_port'] = sp
+            self._adb_service().swipe(serial, sx, sy, ex, ey, **kwargs)
             self._adb_drag_start = (ex, ey)
             self._adb_drag_moved = True
             return None
@@ -230,24 +247,33 @@ class InputService:
             (xc, yc) = self._clamp_to_capture(x, y)
             serial, adb_path = self._adb_serial_and_path()
             sz = self.window_service.get_outer_pixel_size()
+            sp = self._adb_server_port()
+            kwargs = {'upward': upward, 'screen_size': sz, 'configured_path': adb_path}
+            if sp > 0:
+                kwargs['server_port'] = sp
             if kind == 'list':
-                self._adb_service().scroll_list(
-                    serial, xc, yc, amount, upward=upward, screen_size=sz, configured_path=adb_path
-                )
+                self._adb_service().scroll_list(serial, xc, yc, amount, **kwargs)
             else:
-                self._adb_service().pinch_zoom(
-                    serial, xc, yc, amount, upward=upward, screen_size=sz, configured_path=adb_path
-                )
+                self._adb_service().pinch_zoom(serial, xc, yc, amount, **kwargs)
             return None
 
         hwnd = self.window_service.hwnd
+        (xc, yc) = self._clamp_to_capture(x, y)
+        self.move(xc, yc, 0)
         delta = int(WHEEL_DELTA if upward else -WHEEL_DELTA)
-        wparam = delta << 16
-        (sx, sy) = self._client_to_screen(x, y)
-        lparam = self._make_wheel_lparam(sx, sy)
-        for _ in range(amount):
+        wparam = wintypes.WPARAM((delta & 0xFFFF) << 16)
+        (sx, sy) = self._client_to_screen(xc, yc)
+        lparam = wintypes.LPARAM(self._make_wheel_lparam(sx, sy))
+        for _ in range(max(0, int(amount))):
+            if self.stop_event and self.stop_event.is_set():
+                return None
             self.user32.SendMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam)
-            time.sleep(random.uniform(0.05, 0.2))
+            wait_s = random.uniform(0.05, 0.14)
+            if self.stop_event:
+                if self.stop_event.wait(wait_s):
+                    return None
+            else:
+                time.sleep(wait_s)
 
     def _is_valid_target(self) -> bool:
         """Strict safety check: ensure target window or ADB device exists and is ready."""

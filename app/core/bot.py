@@ -33,6 +33,10 @@ _WALL_OCR_RETRY_DRAG_BASELINE: dict[str, tuple[tuple[int, int], tuple[int, int]]
     ASPECT_16_9: ((1300, 280), (1300, 830)),
     ASPECT_16_10: ((1300, 280), (1300, 980)) }
 _BB_BABY_DRAGON_RECLICK_WAIT = 10
+_BB_TROOP_DEPLOY_DELAY_MIN = 0.20
+_BB_TROOP_DEPLOY_DELAY_MAX = 0.90
+_BB_TROOP_ABILITY_WAIT_MIN = 8.0
+_BB_TROOP_ABILITY_WAIT_MAX = 12.5
 _BB_RETURN_HOME_TEMPLATE = 'breturnhome.png'
 _BB_RETURN_HOME_TEMPLATE_1080P = 'breturnhome1920.png'
 _BB_1080P_CAPTURE_SIZE = (1920, 1080)
@@ -929,12 +933,34 @@ deselect, which would eat the upcoming Attack click.'''
         return self._upgrade_walls_from_build_panel(village = 'home')
 
     
+    def _handle_chest_claim_on_frame(self, frame):
+        '''If a Star Bonus / chest Claim or Continue button is visible, click it and tap through.'''
+        if frame is None:
+            return False
+        for tmpl in ('chestclaim.png', 'chestcontinue.png'):
+            if not get_template_path(tmpl).is_file():
+                continue
+            (x, y) = self.vision.find_template(frame, tmpl)
+            if not x:
+                continue
+            if tmpl == 'chestclaim.png':
+                logger.info('Home Village: chestclaim.png detected — clicking Claim and opening chest')
+                self.input.click(x, y, pause = 0.4)
+                self._tap_empty_until_chest_continue()
+            else:
+                logger.info('Home Village: chestcontinue.png detected — clicking Continue')
+                self.input.click(x, y, pause = 0.25)
+            return True
+        return False
+
     def _dismiss_okay_or_exit_on_frame(self, frame):
         '''If ``okay.png``, ``exit.png``, or a known dialog-specific control is visible,
         click it. Returns True if dismissed. The Daily Reward popup (blocked the bot a
         whole night) must be CLAIMED before its X works ("Claim reward first!"), so the
         green Claim button outranks its grey X; both have their own art (exit.png does
         not match).'''
+        if self._handle_chest_claim_on_frame(frame):
+            return True
         names = ['okay.png', 'exit.png']
         for extra in ('claim_btn.png', 'dailyreward_x.png', 'needgold_x.png'):
             if get_template_path(extra).exists():
@@ -1101,6 +1127,10 @@ deselect, which would eat the upcoming Attack click.'''
             else:
                 troop_failures = 0
             battle_count += 1
+            post_frame = self.window.screenshot()
+            if post_frame is not None:
+                self._update_config_size(post_frame)
+                self._handle_chest_claim_on_frame(post_frame)
             _check_every = max(1, getattr(self, '_hv_walls_check_every', 5))
             if battle_count % _check_every == 0:
                 logger.info('Home Village: battle %d ended — looking for build button (4s) for wall upgrades & auto-upgrade (every %d battles)', battle_count, _check_every)
@@ -1145,6 +1175,10 @@ until nothing recognizable is left, then taps empty space and resets the view.''
                     return None
                 continue
             self._update_config_size(frame)
+            if self._handle_chest_claim_on_frame(frame):
+                if self.stop_event.wait(0.5):
+                    return None
+                continue
             (ax, ay) = self.vision.find_template(frame, 'attack.png')
             if ax:
                 return None
@@ -1449,20 +1483,46 @@ end battle (2-star / gold / elixir / natural) → Return Home.'''
         return True
 
     def _bb_human_camera_nudge(self, frame):
-        '''Before deploying: drift slightly off-center, ensure full zoom-out so perimeter
-coordinates align, and let the battle frame settle briefly. Returns False if stopped.'''
+        '''Before deploying: settle after clouds clear, zoom in at 1-3 random off-center spots
+to look around, then zoom back out to the full deploy view. Returns False if stopped.'''
         (h, w) = frame.shape[:2]
         cx, cy = w // 2, h // 2
+        if self.stop_event.wait(random.uniform(0.5, 1.3)):
+            return False
         cur = getattr(self, '_cursor_xy', (cx, cy))
-        rx = cx + random.randint(-int(w * 0.06), int(w * 0.06))
-        ry = cy + random.randint(-int(h * 0.06), int(h * 0.06))
+        total_in = 0
+        for _ in range(random.choice(_BB_CAMERA_LOOKS)):
+            px, py = cx, cy
+            for _try in range(10):
+                px = random.randint(int(w * 0.15), int(w * 0.85))
+                py = random.randint(int(h * 0.20), int(h * 0.66))
+                if abs(px - cx) > w * 0.12 or abs(py - cy) > h * 0.10:
+                    break
+            if not self._human_cursor_move(cur[0], cur[1], px, py):
+                return False
+            cur = (px, py)
+            if self.stop_event.wait(random.uniform(0.10, 0.30)):
+                return False
+            n = random.randint(*_BB_CAMERA_ZOOM_IN)
+            self.input.scroll(px, py, n, upward = True)
+            total_in += n
+            if self.stop_event.wait(random.uniform(0.45, 1.25)):
+                return False
+        # Drift back near center, then zoom all the way out with margin so deploy points align.
+        rx = cx + random.randint(-int(w * 0.04), int(w * 0.04))
+        ry = cy + random.randint(-int(h * 0.04), int(h * 0.04))
         if not self._human_cursor_move(cur[0], cur[1], rx, ry):
             return False
         self._cursor_xy = (rx, ry)
-        if self.stop_event.wait(random.uniform(0.08, 0.18)):
+        if self.stop_event.wait(random.uniform(0.15, 0.35)):
             return False
-        self.input.scroll(rx, ry, random.randint(6, 8))
-        return not self.stop_event.wait(random.uniform(0.18, 0.35))
+        out_total = total_in + 4 + _BB_CAMERA_OUT_MARGIN
+        first = random.randint(1, max(1, out_total - 1))
+        self.input.scroll(rx, ry, first, upward = False)
+        if self.stop_event.wait(random.uniform(0.15, 0.35)):
+            return False
+        self.input.scroll(rx, ry, out_total - first, upward = False)
+        return not self.stop_event.wait(random.uniform(0.40, 0.85))
 
     def _save_template_miss_snapshot(self, frame, template_name, region = None):
         '''Diagnostics: when a template the bot expected is missing, log its best score and save the
@@ -1535,11 +1595,12 @@ exact frame the bot saw, so you can compare it to what the template was cut from
         return randomized
 
     def _deploy_bb_troops(self, frame):
-        '''Select ONE Builder Base troop card once and rapidly deploy all matching slots on random perimeter points.
-
-        Clash of Clans Builder Base automatically highlights the next identical troop card once the
-        current slot is deployed, so tapping the bar repeatedly is unnecessary and error-prone.'''
+        '''Select ONE Builder Base troop card once, deploy all matching slots with human-like randomized delays,
+        deploy the Battle/Flying Machine, and trigger troop abilities after charge wait.'''
         self._is_deploying = True
+        self._bb_hero_slot_xy = None
+        self._bb_hero_template = ''
+        self._bb_copter_next_interval = float(_BB_COPTER_ABILITY_INTERVAL)
         try:
             self._update_config_size(frame)
             strategy = AttackStrategy(self.input, self.vision, self.config, self.stop_event)
@@ -1558,7 +1619,7 @@ exact frame the bot saw, so you can compare it to what the template was cut from
             tap_x = max(10, min(fw - 10, first_x + random.randint(-3, 3)))
             tap_y = max(10, min(fh - 10, first_y + random.randint(-3, 3)))
             self.input.click_at(tap_x, tap_y, rand = False)
-            if self.stop_event.wait(random.uniform(0.08, 0.14)):
+            if self.stop_event.wait(random.uniform(0.20, 0.45)):
                 return True
 
             units_per_slot = _BB_UNITS_PER_SLOT.get(_tmpl, 1)
@@ -1574,14 +1635,45 @@ exact frame the bot saw, so you can compare it to what the template was cut from
                         bb_tracker.register_drop(px, py, kind='troop', label=_tmpl)
                     except Exception:
                         pass
-                if self.stop_event.wait(random.uniform(0.045, 0.09)):
+                if self.stop_event.wait(random.uniform(_BB_TROOP_DEPLOY_DELAY_MIN, _BB_TROOP_DEPLOY_DELAY_MAX)):
                     return True
 
             self._deploy_bb_battle_or_flying_machine(strategy)
+
+            if getattr(self, '_loot_prioritise', 'both') != 'elixir':
+                wait_min, wait_max = getattr(
+                    self,
+                    '_bb_ability_wait_range',
+                    (_BB_TROOP_ABILITY_WAIT_MIN, _BB_TROOP_ABILITY_WAIT_MAX),
+                )
+                ability_wait = random.uniform(float(wait_min), float(wait_max))
+                if ability_wait > 0 and self.stop_event.wait(ability_wait):
+                    return True
+                self._trigger_bb_troop_abilities(active_centers, fw, fh)
+
             return True
         finally:
             self._is_deploying = False
             self.reset_inactivity_timer()
+
+    def _trigger_bb_troop_abilities(self, active_centers, fw: int, fh: int):
+        '''Re-click deployed Builder Base troop slots with slight position/timing randomness to trigger abilities.'''
+        if not active_centers:
+            return
+        cur = self.window.screenshot()
+        if cur is not None:
+            if self.vision.find_template(cur, 'okay.png')[0] or self._find_bb_green_return_home_button(cur)[0]:
+                logger.info('Builder Base: battle already ended before troop ability re-click')
+                return
+        ability_slots = list(active_centers)
+        random.shuffle(ability_slots)
+        for idx, (cx, cy) in enumerate(ability_slots):
+            self._check_stop()
+            ax = max(10, min(fw - 10, int(cx) + random.randint(-4, 4)))
+            ay = max(10, min(fh - 10, int(cy) + random.randint(-4, 4)))
+            pause = random.uniform(0.18, 0.45) if idx < len(ability_slots) - 1 else random.uniform(0.12, 0.25)
+            self.input.click(ax, ay, pause = pause, rand = False)
+        logger.info('Builder Base: triggered troop abilities for %d slot(s)', len(ability_slots))
 
     _deploy_bb_baby_dragons = _deploy_bb_troops
 
@@ -1592,12 +1684,13 @@ exact frame the bot saw, so you can compare it to what the template was cut from
             return None
         self._update_config_size(frame)
         roi = VisionService.bottom_half_region(frame)
-        tx, ty = None, None
+        tx, ty, matched_tmpl = None, None, ''
         for tmpl in (_BB_BATTLE_MACHINE_TEMPLATE, _BB_FLYING_MACHINE_TEMPLATE):
             tx, ty = self.vision.find_template(frame, tmpl, threshold = 0.70, region = roi)
             if not tx:
                 tx, ty = self.vision.find_template(frame, tmpl, threshold = 0.63, region = roi)
             if tx:
+                matched_tmpl = tmpl
                 break
         if not tx:
             logger.debug('Builder Base: %s / %s not found on troop bar', _BB_BATTLE_MACHINE_TEMPLATE, _BB_FLYING_MACHINE_TEMPLATE)
@@ -1605,11 +1698,13 @@ exact frame the bot saw, so you can compare it to what the template was cut from
         if strategy._is_card_greyed_out(frame, tx, ty):
             logger.debug('Builder Base: machine icon at (%d, %d) is greyed out — skipping', tx, ty)
             return None
+        self._bb_hero_slot_xy = (int(tx), int(ty))
+        self._bb_hero_template = matched_tmpl
         (fh, fw) = frame.shape[:2]
         (px, py) = strategy._random_diamond_perimeter_point(frame)
         py = min(py, max(60, int(fh * 0.76)))
         self.input.click_at(max(10, min(fw - 10, tx + random.randint(-3, 3))), max(10, min(fh - 10, ty + random.randint(-3, 3))), rand = False)
-        if self.stop_event.wait(random.uniform(0.08, 0.13)):
+        if self.stop_event.wait(random.uniform(0.20, 0.45)):
             return None
         self.input.click_at(px, py, rand = False)
         bb_tracker = getattr(self, '_active_tracker', None)
@@ -1618,7 +1713,7 @@ exact frame the bot saw, so you can compare it to what the template was cut from
                 bb_tracker.register_drop(px, py, kind='hero', label='Machine')
             except Exception:
                 pass
-        self.stop_event.wait(random.uniform(0.06, 0.11))
+        self.stop_event.wait(random.uniform(_BB_TROOP_DEPLOY_DELAY_MIN, _BB_TROOP_DEPLOY_DELAY_MAX))
 
     
     def _bb_end_battle_and_return_home(self):
@@ -1662,18 +1757,46 @@ can be re-triggered every _BB_COPTER_ABILITY_INTERVAL seconds while waiting.'''
 
     
     def _bb_maybe_use_copter_ability(self, frame, last_click_ts):
-        '''Click the deployed Flying Machine / Battle Machine's icon every
-_BB_COPTER_ABILITY_INTERVAL seconds, so it keeps re-using its ability throughout the battle.'''
-        now = time.time()
-        if now - last_click_ts < _BB_COPTER_ABILITY_INTERVAL:
+        '''Click the deployed Flying Machine / Battle Machine's icon repeatedly throughout the battle.'''
+        if frame is None or getattr(frame, 'size', 0) == 0:
             return last_click_ts
-        roi = VisionService.bottom_half_region(frame)
-        (cx, cy) = self.vision.find_template(frame, _BB_FLYING_MACHINE_TEMPLATE, region = roi)
+        now = time.time()
+        interval = float(getattr(self, '_bb_copter_next_interval', _BB_COPTER_ABILITY_INTERVAL))
+        if now - last_click_ts < interval:
+            return last_click_ts
+        (fh, fw) = frame.shape[:2]
+        bar_y0 = int(fh * 0.70) if fh >= 40 else fh // 2
+        roi = (0, bar_y0, fw, fh - bar_y0)
+
+        saved_tmpl = str(getattr(self, '_bb_hero_template', '') or '')
+        templates = []
+        for t in (saved_tmpl, _BB_FLYING_MACHINE_TEMPLATE, _BB_BATTLE_MACHINE_TEMPLATE):
+            if t and t not in templates:
+                templates.append(t)
+
+        cx, cy = None, None
+        for tmpl in templates:
+            for thresh in (0.72, 0.63):
+                (cx, cy) = self.vision.find_template(frame, tmpl, threshold = thresh, region = roi)
+                if cx:
+                    break
+            if cx:
+                break
+
         if not cx:
-            (cx, cy) = self.vision.find_template(frame, _BB_BATTLE_MACHINE_TEMPLATE, region = roi)
-        if cx:
-            self.input.click(cx, cy, pause = 0.15, rand = False)
-            logger.info('Builder Base: Flying/Battle Machine ability clicked')
+            saved_xy = getattr(self, '_bb_hero_slot_xy', None)
+            if saved_xy and not self.vision.find_template(frame, 'okay.png')[0] and not self._find_bb_green_return_home_button(frame)[0]:
+                cx, cy = saved_xy
+
+        if cx and not AttackStrategy._is_card_greyed_out(frame, cx, cy):
+            ax = max(10, min(fw - 10, int(cx) + random.randint(-4, 4)))
+            ay = max(10, min(fh - 10, int(cy) + random.randint(-4, 4)))
+            self.input.click(ax, ay, pause = random.uniform(0.12, 0.22), rand = False)
+            self._bb_copter_next_interval = random.uniform(
+                max(12.0, _BB_COPTER_ABILITY_INTERVAL - 4.0),
+                _BB_COPTER_ABILITY_INTERVAL + 2.0,
+            )
+            logger.info('Builder Base: Flying/Battle Machine ability clicked at (%d, %d) (next in ~%.1fs)', ax, ay, self._bb_copter_next_interval)
             return now
         return last_click_ts
 
@@ -2113,10 +2236,11 @@ search the full battle frame and let non-overlapping template matches count the 
     
     @staticmethod
     def _bb_wall_action_region(frame, village = 'builder'):
-        '''Centered bottom action bar, excluding Build-list prices and builder portraits.'''
+        '''Centered bottom action bar, excluding Build-list prices, side HUD, and base clutter.'''
         (h, w) = frame.shape[:2]
-        w_max = int(w * 0.95) if village == 'home' else int(w * 0.70)
-        return (0, int(h * 0.55), w_max, int(h * 0.40))
+        if village == 'home':
+            return (int(w * 0.12), int(h * 0.50), int(w * 0.76), int(h * 0.44))
+        return (0, int(h * 0.55), int(w * 0.70), int(h * 0.40))
 
     
     def _bb_find_wall_rows(self, frame):
@@ -2401,7 +2525,25 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
         if not umx:
             logger.info('Wall upgrade: Upgrade More never showed after the Wall row click — skipping this pass')
             return False
-        self.input.click(umx, umy, pause = 0.4, rand = False)
+        self.input.click(umx, umy, pause = 0.5, rand = False)
+        # Ensure the Upgrade More action bar actually replaced the single-wall bar before
+        # reading Upgrade button anchors (the two-button bar shares the same X band).
+        for settle_try in range(4):
+            self._check_stop()
+            frame = self.window.screenshot()
+            if frame is None:
+                break
+            self._update_config_size(frame)
+            roi = self._bb_wall_action_region(frame, village = village)
+            (still_x, still_y) = self.vision.find_template(frame, 'bbupgrademore.png', threshold = 0.8, region = roi)
+            if not still_x:
+                (still_x, still_y) = self.vision.find_template(frame, 'upgrademore.png', threshold = 0.8, region = roi)
+            if not still_x:
+                break
+            if settle_try == 1:
+                self.input.click(still_x, still_y, pause = 0.45, rand = False)
+            elif self.stop_event.wait(0.25):
+                return None
         if village == 'builder':
             return self._bb_wall_batch_sequence(target_walls = 5, preferred_resource = preferred_resource, village = 'builder')
         else:
@@ -2422,7 +2564,9 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
         a price change can never turn a match into a miss.'''
         region = self._bb_wall_action_region(frame, village = village)
         if village == 'home':
-            multi = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold = 0.55, region = region)
+            multi = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold = 0.65, region = region)
+            if not ((multi.gold.found and multi.gold.center) or (multi.elixir.found and multi.elixir.center)):
+                multi = VisionService.upgrade_cost_redness_by_resource_icons(frame, match_threshold = 0.55, region = region)
             (gold, elixir) = (multi.gold, multi.elixir)
             found = bool((gold.found and gold.center) or (elixir.found and elixir.center))
             both_red = bool((gold.found and gold.redness >= _WALL_PRICE_RED_SHARE) and (elixir.found and elixir.redness >= _WALL_PRICE_RED_SHARE))
@@ -2444,8 +2588,8 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
     
     def _bb_wall_read_prices(self, attempts = 3, village = 'builder'):
         '''Fresh frame plus both wall-bar prices, retried while the bar redraws.'''
-        frame = None
-        prices = None
+        best_frame = None
+        best_prices = None
         tries = max(1, int(attempts))
         for attempt in range(tries):
             self._check_stop()
@@ -2456,11 +2600,17 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
                 continue
             self._update_config_size(frame)
             prices = self._bb_wall_prices_from_frame(frame, village = village)
-            if prices.found_both:
+            if prices.gold_center and prices.elixir_center:
                 return (frame, prices)
+            if best_frame is None or (prices.found_both and not (best_prices and best_prices.found_both)):
+                best_frame = frame
+                best_prices = prices
+            elif prices.found_both:
+                best_frame = frame
+                best_prices = prices
             if attempt < tries - 1 and self.stop_event.wait(_BB_WALL_PRICE_READ_SETTLE_SECONDS):
                 return (None, None)
-        return (frame, prices)
+        return (best_frame, best_prices)
 
     
     def _bb_wall_batch_sequence(self, target_walls = 5, preferred_resource = None, village = 'builder'):
@@ -2513,6 +2663,8 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
         adds_needed = max(0, target_walls - 1) if target_walls is not None else max_adds
         for i in range(adds_needed):
             self._check_stop()
+            if not prices or not prices.found_both:
+                break
             target_red = prices.gold_red if target_res == 'gold' else prices.elixir_red
             if target_red:
                 break
@@ -2525,7 +2677,7 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
             (frame, prices) = self._bb_wall_read_prices(village = village)
 
         # If target price is red, remove walls until affordable
-        while prices and added > 0:
+        while prices and prices.found_both and added > 0:
             self._check_stop()
             target_red = prices.gold_red if target_res == 'gold' else prices.elixir_red
             if not target_red:
@@ -2553,22 +2705,67 @@ panel rows' own cost icons can never be mistaken for the Upgrade buttons).'''
         logger.info('%s walls: upgrading batch of %d wall(s) with %s', village_name, total_walls, target_res)
         return self._bb_wall_pay_and_okay(prices, resource = target_res, village = village)
 
+    @staticmethod
+    def _bb_wall_button_step(w, h, prices = None):
+        '''Validated horizontal center-to-center spacing between adjacent wall bar buttons.'''
+        expected = int(round(w * 0.08125))
+        if prices and prices.gold_center and prices.elixir_center:
+            (gx, gy) = prices.gold_center
+            (ex, ey) = prices.elixir_center
+            dx = abs(int(ex) - int(gx))
+            dy = abs(int(ey) - int(gy))
+            max_dy = max(14, int(round(h * 0.035)))
+            min_dx = max(12, int(round(w * 0.055)))
+            max_dx = max(min_dx + 1, int(round(w * 0.12)))
+            if dy <= max_dy and min_dx <= dx <= max_dx:
+                return dx
+        return expected
+
+    @staticmethod
+    def _hv_wall_crop_is_red(frame, cx, cy, step):
+        '''True when the label region of the wall button at ``(cx, cy)`` reads red (disabled).'''
+        (h, w) = frame.shape[:2]
+        btn_w = max(10, int(step * 0.9))
+        btn_h = max(10, int(step * 0.9))
+        x0 = max(0, int(cx - btn_w // 2))
+        x1 = min(w, int(cx + btn_w // 2))
+        y0 = max(0, int(cy - btn_h // 2))
+        y1 = min(h, int(cy + btn_h // 2))
+        crop = frame[y0:y1, x0:x1]
+        if crop.size <= 0:
+            return False
+        text_area = crop[int(crop.shape[0] * 0.65):]
+        if text_area.size <= 0:
+            return False
+        return VisionService.red_hue_fraction(text_area) >= 0.12
+
+    @staticmethod
+    def _bb_wall_two_row_anchor(w, prices):
+        '''True when the Home Village wall bar wrapped into 2 rows (Build panel docked on right).'''
+        if not prices:
+            return False
+        if prices.gold_center and prices.gold_center[0] < int(w * 0.46):
+            return True
+        if prices.elixir_center and prices.elixir_center[0] < int(w * 0.56):
+            return True
+        return False
+
     
     def _bb_wall_add_center(self, frame, village = 'builder', prices = None):
         '''Click point of the enabled "Add Wall" (+1) button, or ``None``.
 
 NEVER clicks "+10 Add Wall":
-In Home Village:
+In Home Village (1-row undocked bar):
     [-1 Remove Wall]  [+10 Add Wall]  [+1 Add Wall]  [Upgrade (Gold)]  [Upgrade (Elixir)]
-    Buttons are equally spaced by step = abs(elixir_x - gold_x).
-    [+1 Add Wall] sits exactly 1 step left of Gold (gx - step).
-    [+10 Add Wall] sits 2 steps left of Gold (gx - 2 * step).
+    [+1 Add Wall] sits 1 step left of Gold (gx - step), or 2 steps left of Elixir (ex - 2 * step).
+In Home Village (2-row docked-panel grid):
+    Top row:    [-1 Remove Wall]  [+10 Add Wall]  [+1 Add Wall]
+    Bottom row: [Upgrade (Gold)]  [Upgrade (Elixir)]  [Upgrade (Wall Ring)]
+    [+1 Add Wall] sits in the top row above Upgrade (match ``addwall.png`` rightmost top-row hit,
+    or 1 step right of Elixir column above the bottom row).
 In Builder Base:
     [-1 Remove Wall]  [+1 Add Wall]  [Upgrade (Gold)]  [Upgrade (Elixir)]
-    [+1 Add Wall] sits exactly 1 step left of Gold (gx - step).
-
-Does not rely on wall graphics (which change at every wall level), only on the
-stable Upgrade anchors, geometry, and button text.'''
+    [+1 Add Wall] sits 1 step left of Gold (gx - step), or 2 steps left of Elixir (ex - 2 * step).'''
         if frame is None or frame.size == 0:
             return None
 
@@ -2577,42 +2774,55 @@ stable Upgrade anchors, geometry, and button text.'''
 
         (h, w) = frame.shape[:2]
 
-        # 1. Primary: Geometric derivation from Gold & Elixir Upgrade buttons (100% immune to wall image variations)
-        if prices and prices.gold_center:
-            gx, gy = prices.gold_center
-            if prices.elixir_center:
-                step = abs(prices.elixir_center[0] - gx)
+        # 1. Primary: Geometric derivation from Gold / Elixir Upgrade buttons (immune to wall art changes)
+        if prices and (prices.gold_center or prices.elixir_center):
+            step = self._bb_wall_button_step(w, h, prices = prices)
+            gy = int(prices.gold_center[1] if prices.gold_center else prices.elixir_center[1])
+            two_row = (village == 'home') and self._bb_wall_two_row_anchor(w, prices)
+
+            if two_row:
+                region = self._bb_wall_action_region(frame, village = village)
+                top_cut = gy - max(10, int(round(step * 0.25)))
+                row_dy = max(12, int(round(step * 0.88)))
+                top_matches = VisionService._find_template_matches(
+                    frame, 'addwall.png', 0.58, region = region, max_matches = 8) or []
+                top_bar = [
+                    m for m in top_matches
+                    if (int(m[1]) + int(m[3]) // 2) < top_cut
+                    and int(w * 0.14) <= (int(m[0]) + int(m[2]) // 2) <= int(w * 0.68)
+                ]
+                if top_bar:
+                    rightmost = max(top_bar, key = lambda m: m[0])
+                    (left, top, tw, th, _conf) = rightmost
+                    ax = int(left) + int(tw) // 2
+                    ay = max(0, int(top) + int(th) // 2 - int(round(th * 0.85)))
+                elif prices.elixir_center:
+                    ax = int(prices.elixir_center[0] + step)
+                    ay = int(gy - row_dy)
+                else:
+                    ax = int(prices.gold_center[0] + 2 * step)
+                    ay = int(gy - row_dy)
+
+                if 0 <= ax < w and 0 <= ay < h:
+                    if self._hv_wall_crop_is_red(frame, ax, ay, step):
+                        logger.info('%s walls: +1 Add Wall text is red (disabled/unaffordable)', village)
+                        return None
+                    return (ax, ay)
             else:
-                step = int(round(w * 0.08125))
-
-            # [+1 Add Wall] is ALWAYS exactly 1 step left of Gold Upgrade
-            ax = int(gx - step)
-            ay = gy
-
-            # Ensure ax is well within frame and strictly to the right of [+10 Add Wall]
-            if village == 'home':
-                min_x = int(gx - 1.45 * step)
-                if ax <= min_x:
-                    logger.warning('Add Wall calculation landed too close to +10 Add Wall — clamping to gx - step')
+                if prices.gold_center:
+                    (gx, gy_btn) = prices.gold_center
                     ax = int(gx - step)
+                    ay = int(gy_btn)
+                else:
+                    (ex, ey_btn) = prices.elixir_center
+                    ax = int(ex - 2 * step)
+                    ay = int(ey_btn)
 
-            if 0 <= ax < w and 0 <= ay < h:
-                # Check if the "Add Wall" text at the bottom of this button is red (disabled/unaffordable)
-                btn_w = max(10, int(step * 0.9))
-                btn_h = max(10, int(step * 0.9))
-                x0 = max(0, int(ax - btn_w // 2))
-                x1 = min(w, int(ax + btn_w // 2))
-                y0 = max(0, int(ay - btn_h // 2))
-                y1 = min(h, int(ay + btn_h // 2))
-                crop = frame[y0:y1, x0:x1]
-                if crop.size > 0:
-                    text_area = crop[int(crop.shape[0] * 0.65):]
-                    if text_area.size > 0:
-                        red_frac = VisionService.red_hue_fraction(text_area)
-                        if red_frac >= 0.12:
-                            logger.info('%s walls: +1 Add Wall text is red (disabled/unaffordable)', village)
-                            return None
-                return (ax, ay)
+                if 0 <= ax < w and 0 <= ay < h:
+                    if self._hv_wall_crop_is_red(frame, ax, ay, step):
+                        logger.info('%s walls: +1 Add Wall text is red (disabled/unaffordable)', village)
+                        return None
+                    return (ax, ay)
 
         # 2. Template matching fallback:
         # Match "Add Wall" text. If multiple matches exist, pick the RIGHTMOST match (+1 Add Wall),
@@ -2623,12 +2833,14 @@ stable Upgrade anchors, geometry, and button text.'''
             matches = VisionService._find_template_matches(frame, _BB_WALL_ADD_TEMPLATE, _BB_WALL_ANCHOR_THRESHOLD, region = region, max_matches = 8)
 
         if matches:
-            # The rightmost match is [+1 Add Wall]!
-            rightmost = max(matches, key = lambda m: m[0])
-            (left, top, tw, th, conf) = rightmost
-            cx = int(left) + int(tw) // 2
-            cy = int(top) + int(th) // 2
-            return (cx, cy)
+            bar_matches = [m for m in matches if int(w * 0.18) <= int(m[0]) + int(m[2]) // 2 <= int(w * 0.85)]
+            if bar_matches:
+                # The rightmost match in the action bar is [+1 Add Wall]!
+                rightmost = max(bar_matches, key = lambda m: m[0])
+                (left, top, tw, th, conf) = rightmost
+                cx = int(left) + int(tw) // 2
+                cy = max(0, int(top) + int(th) // 2 - int(round(th * 0.85)))
+                return (cx, cy)
 
         # 3. Active lime addwall fallback
         (ax, ay) = VisionService.find_active_addwall(frame, region = region)
@@ -2642,10 +2854,13 @@ stable Upgrade anchors, geometry, and button text.'''
         '''Click point of the "Remove Wall" (-1) button, or ``None``.
 
 Derives the button coordinate geometrically from the detected Upgrade button prices:
-In Home Village:
+In Home Village (1-row undocked bar):
     [-1 Remove Wall]  [+10 Add Wall]  [+1 Add Wall]  [Upgrade (Gold)]  [Upgrade (Elixir)]
-    Buttons are equally spaced by step = abs(elixir_x - gold_x).
     Remove Wall is 3 steps to the left of Gold (or 4 steps left of Elixir).
+In Home Village (2-row docked-panel grid):
+    Top row:    [-1 Remove Wall]  [+10 Add Wall]  [+1 Add Wall]
+    Bottom row: [Upgrade (Gold)]  [Upgrade (Elixir)]  [Upgrade (Wall Ring)]
+    Remove Wall sits directly above Upgrade (Gold).
 In Builder Base:
     [-1 Remove Wall]  [+1 Add Wall]  [Upgrade (Gold)]  [Upgrade (Elixir)]
     Remove Wall is 2 steps to the left of Gold (or 3 steps left of Elixir).'''
@@ -2658,30 +2873,47 @@ In Builder Base:
         (h, w) = frame.shape[:2]
 
         # 1. Primary: Geometric derivation from detected Upgrade price buttons (highest accuracy)
-        if prices:
+        if prices and (prices.gold_center or prices.elixir_center):
+            step = self._bb_wall_button_step(w, h, prices = prices)
             gx = prices.gold_center[0] if prices.gold_center else None
             gy = prices.gold_center[1] if prices.gold_center else None
             ex = prices.elixir_center[0] if prices.elixir_center else None
             ey = prices.elixir_center[1] if prices.elixir_center else None
+            two_row = (village == 'home') and self._bb_wall_two_row_anchor(w, prices)
 
-            # Both Gold and Elixir buttons detected -> step is exact down to single pixel
+            if two_row:
+                base_y = int(gy if gy is not None else ey)
+                row_dy = max(12, int(round(step * 0.88)))
+                top_cut = base_y - max(10, int(round(step * 0.25)))
+                region = self._bb_wall_action_region(frame, village = village)
+                rem_matches = VisionService._find_template_matches(
+                    frame, 'removewall.png', 0.65, region = region, max_matches = 4) or []
+                top_rem = [
+                    m for m in rem_matches
+                    if (int(m[1]) + int(m[3]) // 2) < top_cut
+                    and int(w * 0.14) <= (int(m[0]) + int(m[2]) // 2) <= int(w * 0.55)
+                ]
+                if top_rem:
+                    leftmost = min(top_rem, key = lambda m: m[0])
+                    (left, top, tw, th, _conf) = leftmost
+                    return (int(left) + int(tw) // 2, max(0, int(top) + int(th) // 2 - int(round(th * 0.85))))
+                rx = int(gx) if gx is not None else int(ex - step)
+                ry = int(base_y - row_dy)
+                if 0 <= rx < w and 0 <= ry < h:
+                    return (rx, ry)
+
             if gx is not None and ex is not None:
-                step = abs(ex - gx)
-                cy = int((gy + ey) / 2.0)
+                cy = int((gy + ey) / 2.0) if abs(int(ey) - int(gy)) <= max(14, int(round(h * 0.035))) else int(gy)
                 rx = int(gx - 3.0 * step) if village == 'home' else int(gx - 2.0 * step)
                 if 0 <= rx < w and 0 <= cy < h:
                     return (rx, cy)
 
-            # Only Gold button detected
             if gx is not None and gy is not None:
-                step = int(round(w * 0.08125))
                 rx = int(gx - 3.0 * step) if village == 'home' else int(gx - 2.0 * step)
                 if 0 <= rx < w and 0 <= gy < h:
                     return (rx, gy)
 
-            # Only Elixir button detected
             if ex is not None and ey is not None:
-                step = int(round(w * 0.08125))
                 rx = int(ex - 4.0 * step) if village == 'home' else int(ex - 3.0 * step)
                 if 0 <= rx < w and 0 <= ey < h:
                     return (rx, ey)
@@ -2689,7 +2921,7 @@ In Builder Base:
         # 2. Secondary: Fallback relative to Add Wall button if detected
         add = self._bb_wall_add_center(frame, village = village, prices = prices)
         if add:
-            step = int(round(w * 0.08125))
+            step = self._bb_wall_button_step(w, h, prices = prices)
             rx = int(add[0] - 2.0 * step) if village == 'home' else int(add[0] - 1.0 * step)
             if 0 <= rx < w:
                 return (rx, int(add[1]))
@@ -2772,9 +3004,16 @@ old hammer clicks used to leave behind has no Okay at all.'''
                 return None
         if frame is not None:
             (h, w) = frame.shape[:2]
-            self.input.click(int(w * 0.12), int(h * 0.22), pause = 0.25, rand = False)
+            # Top-center forest margin sits outside all buildable tiles and HUD controls.
+            self.input.click(int(w * 0.50), int(h * 0.03), pause = 0.25, rand = False)
         else:
-            self.input.click(pause = 0.25, *self.config.get_point('empty'))
+            empty_pt = None
+            try:
+                empty_pt = self.config.get_point('empty')
+            except Exception:
+                empty_pt = None
+            if empty_pt:
+                self.input.click(empty_pt[0], empty_pt[1], pause = 0.25, rand = False)
 
     
     def _bb_close_build_panel(self):
@@ -2787,9 +3026,30 @@ old hammer clicks used to leave behind has no Okay at all.'''
         if not cx:
             (cx, cy) = self.vision.find_template(frame, 'bbdialogclose.png', threshold = 0.75)
         if not cx:
-            (h, w) = frame.shape[:2]
-            cx, cy = int(w * 0.95), int(h * 0.09)
-            logger.info('Wall upgrade: Build panel close template not found, clicking fallback close point (%d, %d)', cx, cy)
+            bot_roi = VisionService.bottom_half_region(frame)
+            (bx, _) = self.vision.find_template(frame, 'buildbtn.png', threshold = 0.76, region = bot_roi)
+            if bx:
+                return None
+            (ax, _) = self.vision.find_template(frame, 'attack.png', region = bot_roi)
+            if ax:
+                return None
+            # The Build/Battle bar may still be sliding in after wall deselection — re-check briefly before fallback click.
+            if not self.stop_event.wait(0.45):
+                retry_frame = self.window.screenshot()
+                if retry_frame is not None:
+                    self._update_config_size(retry_frame)
+                    retry_bot = VisionService.bottom_half_region(retry_frame)
+                    (rbx, _) = self.vision.find_template(retry_frame, 'buildbtn.png', threshold = 0.76, region = retry_bot)
+                    (rax, _) = self.vision.find_template(retry_frame, 'attack.png', region = retry_bot)
+                    if rbx or rax:
+                        return None
+                    (rcx, rcy) = self.vision.find_template(retry_frame, 'bbpanelclose.png', threshold = 0.75)
+                    if rcx:
+                        cx, cy = rcx, rcy
+            if not cx:
+                (h, w) = frame.shape[:2]
+                cx, cy = int(w * 0.95), int(h * 0.09)
+                logger.info('Wall upgrade: Build panel close template not found, clicking fallback close point (%d, %d)', cx, cy)
         self.input.click(cx, cy, pause = 0.4)
         if self.stop_event.wait(0.45):
             return None

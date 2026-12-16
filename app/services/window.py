@@ -7,7 +7,12 @@ import numpy as np
 import cv2
 from PIL import Image
 from typing import List, Optional, Tuple
-from app.services.adb import AdbService, CUSTOM_WINDOW_SURFACE_HINTS, EMULATOR_PRESETS
+from app.services.adb import (
+    AdbService,
+    CUSTOM_WINDOW_SURFACE_HINTS,
+    EMULATOR_PRESETS,
+    adb_server_port_for_preset,
+)
 from app.services.attack_tracer import get_attack_tracer
 from app.utils.logger import setup_logger
 from app.utils.window_settings_store import (
@@ -124,6 +129,8 @@ class WindowService:
         self.backend = BACKEND_GPG
         self.adb_path = ''
         self.adb_serial = ''
+        self.adb_server_port = 0
+        self.emulator_preset = ''
         self._adb_size: Optional[Tuple[int, int]] = None
         self._capture_client_only = False
         self._capture_lock = threading.RLock()
@@ -139,6 +146,10 @@ class WindowService:
         selection = load_window_selection()
         self.backend = selection.normalized_backend()
         self.adb_path = selection.adb_path
+        self.emulator_preset = selection.emulator_preset
+        self.adb_server_port = selection.adb_server_port or adb_server_port_for_preset(selection.emulator_preset)
+        self._adb.server_port = self.adb_server_port
+        self._adb.preset_key = self.emulator_preset
         if self.backend != BACKEND_ADB:
             self.find_window()
 
@@ -167,6 +178,10 @@ class WindowService:
         selection = load_window_selection()
         self.backend = selection.normalized_backend()
         self.adb_path = selection.adb_path
+        self.emulator_preset = selection.emulator_preset
+        self.adb_server_port = selection.adb_server_port or adb_server_port_for_preset(selection.emulator_preset)
+        self._adb.server_port = self.adb_server_port
+        self._adb.preset_key = self.emulator_preset
 
         if self.backend == BACKEND_ADB:
             self.hwnd = 0
@@ -180,17 +195,19 @@ class WindowService:
                 self.adb_serial = ''
                 self._adb_size = None
                 logger.warning(
-                    'ADB emulator not reachable (serial=%r, endpoint=%r). Open Settings -> Game window to check connection.',
+                    'ADB emulator not reachable (serial=%r, endpoint=%r, server_port=%s). Open Settings -> Game window to check connection.',
                     selection.adb_serial,
                     selection.adb_endpoint,
+                    self.adb_server_port or 5037,
                 )
                 return False
             self.adb_serial = serial
             self._adb_size = self._adb.get_screen_size(serial, configured_path=self.adb_path)
-            logger.info('Connected to ADB emulator (serial=%s, size=%s)', serial, self._adb_size)
+            logger.info('Connected to ADB emulator (serial=%s, server_port=%s, size=%s)', serial, self.adb_server_port or 5037, self._adb_size)
             return True
 
         self.adb_serial = ''
+        self.adb_server_port = 0
         self._adb_size = None
         self._capture_client_only = False
 

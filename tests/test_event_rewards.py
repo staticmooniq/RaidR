@@ -102,6 +102,24 @@ class EventTests(unittest.TestCase):
         strategy.deploy_heroes(frame)
         self.assertEqual(self.input.click.call_count, 2)
 
+    def test_handle_chest_claim_on_frame_clicks_claim_and_taps_through(self):
+        from app.core.bot import Bot
+
+        bot = Bot.__new__(Bot)
+        bot.vision = Mock()
+        bot.input = Mock()
+        bot._tap_empty_until_chest_continue = Mock()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        bot.vision.find_template.side_effect = lambda f, name: (640, 560) if name == 'chestclaim.png' else (None, None)
+        with patch('app.core.bot.get_template_path') as mock_path:
+            mock_path.return_value.is_file.return_value = True
+            handled = bot._handle_chest_claim_on_frame(frame)
+
+        self.assertTrue(handled)
+        bot.input.click.assert_called_once_with(640, 560, pause=0.4)
+        bot._tap_empty_until_chest_continue.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

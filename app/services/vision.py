@@ -771,7 +771,8 @@ in an **80×25-at-baseline** box whose center is **43 px above** each template c
 (scaled to capture size).
 
 One match covers single-currency upgrade (checks top-right purple for elixir vs gold).
-Two matches are treated as separate gold (leftmost) and elixir (rightmost) buttons.
+Two matches are treated as separate gold (leftmost) and elixir (rightmost) buttons
+after verifying they sit on the same horizontal action bar and within one button width.
 
 Updates :class:`~app.config.Config` from ``screen_img`` so template paths match aspect.
 '''
@@ -782,35 +783,60 @@ Updates :class:`~app.config.Config` from ``screen_img`` so template paths match 
             cfg.set_target_size_from_frame(screen_img)
             (frame_h, frame_w) = screen_img.shape[:2]
             (center_offset, roi_w, roi_h) = VisionService.scaled_multiupgrade_cost_redness_above(frame_w, frame_h)
-            matches = VisionService._find_template_matches(screen_img, 'multiupgrade.png', match_threshold, region, max_matches = 2)
+            matches = VisionService._find_template_matches(screen_img, 'multiupgrade.png', match_threshold, region, max_matches = 6)
             if not matches:
                 return UpgradeCostRednessPair(miss, miss)
             
             def for_rect(left, top, tw, th, conf):
                 return VisionService._upgrade_cost_redness_for_template_rect(screen_img, left, top, tw, th, conf, center_offset = center_offset, roi_w = roi_w, roi_h = roi_h, frame_w = frame_w, frame_h = frame_h)
 
-            if len(matches) == 1:
-                (left, top, tw, th, conf) = matches[0]
+            def is_elixir_match(m):
+                (left, top, tw, th, _conf) = m
                 crop_top = max(0, int(top) - int(center_offset))
                 crop_bot = int(top)
                 crop_left = int(left) + int(tw) // 2
                 crop_right = min(frame_w, int(left) + int(tw))
                 icon_crop = screen_img[crop_top:crop_bot, crop_left:crop_right]
-                has_purple = False
-                if icon_crop.size > 0:
-                    hsv = cv2.cvtColor(icon_crop, cv2.COLOR_BGR2HSV)
-                    purple_px = cv2.countNonZero(cv2.inRange(hsv, (130, 60, 60), (170, 255, 255)))
-                    has_purple = purple_px > 15
-                if has_purple:
-                    gold = miss
-                    elixir = for_rect(*matches[0])
-                else:
-                    gold = for_rect(*matches[0])
-                    elixir = miss
+                if icon_crop.size <= 0:
+                    return False
+                hsv = cv2.cvtColor(icon_crop, cv2.COLOR_BGR2HSV)
+                purple_px = cv2.countNonZero(cv2.inRange(hsv, (130, 60, 60), (170, 255, 255)))
+                min_px = max(4, int(icon_crop.shape[0] * icon_crop.shape[1] * 0.02))
+                return purple_px > min_px
+
+            best_pair = None
+            best_pair_score = -1.0
+            if len(matches) >= 2:
+                max_dy = max(14, int(round(frame_h * 0.035)))
+                min_dx = max(12, int(round(frame_w * 0.055)))
+                max_dx = max(min_dx + 1, int(round(frame_w * 0.12)))
+                for i in range(len(matches)):
+                    m1 = matches[i]
+                    cx1 = int(m1[0]) + int(m1[2]) // 2
+                    cy1 = int(m1[1]) + int(m1[3]) // 2
+                    for j in range(i + 1, len(matches)):
+                        m2 = matches[j]
+                        cx2 = int(m2[0]) + int(m2[2]) // 2
+                        cy2 = int(m2[1]) + int(m2[3]) // 2
+                        dx = abs(cx2 - cx1)
+                        dy = abs(cy2 - cy1)
+                        if dy <= max_dy and min_dx <= dx <= max_dx:
+                            pair_score = float(m1[4]) + float(m2[4])
+                            if pair_score > best_pair_score:
+                                best_pair_score = pair_score
+                                best_pair = (m1, m2) if cx1 <= cx2 else (m2, m1)
+
+            if best_pair is not None:
+                gold = for_rect(*best_pair[0])
+                elixir = for_rect(*best_pair[1])
             else:
-                matches = sorted(matches, key = (lambda m: m[0]))
-                gold = for_rect(*matches[0])
-                elixir = for_rect(*matches[1])
+                best_single = max(matches, key = (lambda m: m[4]))
+                if is_elixir_match(best_single):
+                    gold = miss
+                    elixir = for_rect(*best_single)
+                else:
+                    gold = for_rect(*best_single)
+                    elixir = miss
             return UpgradeCostRednessPair(gold, elixir)
 
         

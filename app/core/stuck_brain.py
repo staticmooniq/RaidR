@@ -49,7 +49,7 @@ _REWARD_PHRASES = (
 )
 _RETURN_PHRASES = ('return home', 'end battle')
 _DISMISS_PHRASES = ('okay', 'ok', 'got it', 'close', 'back', 'skip', 'later', 'no thanks', 'dismiss')
-_CHEST_CONTEXT_WORDS = ('chest', 'reward', 'tap', 'open', 'common', 'rare', 'epic', 'legendary')
+_CHEST_CONTEXT_WORDS = ('chest', 'reward', 'tap', 'open', 'common', 'rare', 'epic', 'legendary', 'bonus')
 
 _FORBIDDEN_WORDS = (
     'gem',
@@ -568,15 +568,18 @@ class StuckScreenBrain:
                         raise InterruptedError('Bot stopped by user')
                     continue
 
-            if self._is_at_home_village_or_builder(frame):
-                logger.info('StuckBrain: reward sequence finished — back on home screen')
-                self.mark_progress()
-                return True
-
             sig_before = self._frame_signature(frame)
             fh, fw = frame.shape[:2]
             phrases = self._read_screen_phrases(frame)
             candidates = self._build_candidates(frame, phrases)
+
+            has_reward_overlay = self._screen_is_chest_context(phrases) or any(
+                c.kind == 'reward_text' and c.score > 15.0 for c in candidates
+            )
+            if not has_reward_overlay and self._is_at_home_village_or_builder(frame):
+                logger.info('StuckBrain: reward sequence finished — back on home screen')
+                self.mark_progress()
+                return True
 
             clicked_reward_btn = False
             for cand in candidates:
