@@ -120,6 +120,27 @@ class EventTests(unittest.TestCase):
         bot.input.click.assert_called_once_with(640, 560, pause=0.4)
         bot._tap_empty_until_chest_continue.assert_called_once()
 
+    def test_battle_rewards_auto_pick_clicks_one_of_three_cards(self):
+        from app.core.battle_rewards import BattleRewards
+
+        win = Mock()
+        win.screenshot.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        inp = Mock()
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = False
+
+        rewards = BattleRewards(win, inp, stop, auto_pick=True)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        with patch('app.core.battle_rewards.reward_visible', side_effect=[True, False]):
+            self.assertTrue(rewards.handle(frame))
+
+        inp.mouse_up.assert_called_once_with(0, 0)
+        inp.click.assert_called_once()
+        cx, cy = inp.click.call_args[0]
+        self.assertIn(True, [abs(cx - int(1280 * ax)) <= 40 for ax in (0.28, 0.50, 0.72)])
+        self.assertAlmostEqual(cy, int(720 * 0.56), delta=30)
+
 
 if __name__ == '__main__':
     unittest.main()

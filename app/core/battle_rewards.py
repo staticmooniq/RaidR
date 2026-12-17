@@ -1,11 +1,20 @@
-"""Let the timed event choice expire without sending battle clicks through it."""
+"""Handle the timed 'Pick a Reward!' event overlay during battle without cropping."""
 from functools import lru_cache
+import random
 import time
+from typing import Optional
 import cv2
 from app.utils.common import get_resource_path
 from app.utils.logger import setup_logger
+from app.utils.profile_settings_store import load_profile_settings
 
 logger = setup_logger('BattleRewards')
+
+_CARD_ANCHORS = (
+    (0.28, 0.56),
+    (0.50, 0.56),
+    (0.72, 0.56),
+)
 
 
 @lru_cache(maxsize=1)
@@ -29,8 +38,31 @@ def reward_visible(frame):
 
 
 class BattleRewards:
-    def __init__(self, window, input_service, stop_event):
+    def __init__(self, window, input_service, stop_event, *, auto_pick: Optional[bool] = None):
         self.window, self.input, self.stop_event = window, input_service, stop_event
+        self._auto_pick = auto_pick
+
+    def _should_auto_pick(self) -> bool:
+        if self._auto_pick is not None:
+            return bool(self._auto_pick)
+        try:
+            return bool(getattr(load_profile_settings(), 'auto_pick_event_reward', True))
+        except Exception:
+            return True
+
+    def _click_random_card(self, frame) -> None:
+        if not hasattr(frame, 'shape'):
+            return
+        h, w = frame.shape[:2]
+        if w <= 1 or h <= 1:
+            return
+        ax, ay = random.choice(_CARD_ANCHORS)
+        jx = random.randint(-max(4, int(w * 0.02)), max(4, int(w * 0.02)))
+        jy = random.randint(-max(4, int(h * 0.02)), max(4, int(h * 0.02)))
+        cx = max(10, min(w - 10, int(round(w * ax)) + jx))
+        cy = max(10, min(h - 10, int(round(h * ay)) + jy))
+        logger.info('Event reward: auto-picking random reward card at (%d, %d)', cx, cy)
+        self.input.click(cx, cy, pause=0.3, rand=False)
 
     def handle(self, frame):
         if self.stop_event.is_set():
@@ -38,6 +70,14 @@ class BattleRewards:
         if not reward_visible(frame):
             return False
         self.input.mouse_up(0, 0)
+        if self._should_auto_pick():
+            self._click_random_card(frame)
+            if self.stop_event.wait(0.35):
+                raise InterruptedError('Bot stopped by user')
+            fresh = self.window.screenshot()
+            if fresh is not None and not reward_visible(fresh):
+                logger.info('Event reward picked; resuming battle')
+                return True
         logger.info('Event reward: waiting for automatic selection')
         deadline = time.monotonic() + 40
         clear = 0

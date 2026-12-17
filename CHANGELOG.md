@@ -2,6 +2,14 @@
 
 All notable changes to the RaidR project are documented in this file.
 
+## [1.5.1] - 2026-12-17
+
+### Added & Fixed
+- **Star Bonus Claim Button Template:** Added `starbonus_claim.png` (and `claim_btn.png` fallback) to `_handle_chest_claim_on_frame()` so the new `[chest icon] Claim` button is detected and claimed reliably.
+- **Auto-Pick Event Reward (Settings Toggle):** Added an **Auto-pick event reward** toggle in Settings (`auto_pick_event_reward`, enabled by default) that randomly clicks one of the 3 *"Pick a Reward!"* cards using resolution-independent relative coordinates whenever it appears during an attack.
+
+---
+
 ## [1.5] - 2026-12-16
 
 ### Added & Fixed

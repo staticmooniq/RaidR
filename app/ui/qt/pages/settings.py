@@ -210,6 +210,12 @@ class SettingsPage(QWidget):
             'Saves annotated frames and click logs for 1 Home Village raid, then turns off automatically.',
             self._on_trace_attack_toggled,
         )
+        self._auto_pick_reward_toggle = self._add_advanced_toggle_row(
+            card,
+            'Auto-pick event reward',
+            'Randomly clicks one of the 3 "Pick a Reward!" cards if it appears during an attack.',
+            self._on_auto_pick_reward_toggled,
+        )
         return card
 
     def _add_advanced_toggle_row(self, card: Card, title_text: str, desc_text: str, on_toggled, is_first: bool = False) -> ToggleSwitch:
@@ -268,6 +274,14 @@ class SettingsPage(QWidget):
 
     def trace_next_attack(self) -> bool:
         return bool(hasattr(self, '_trace_attack_toggle') and self._trace_attack_toggle.isChecked())
+
+    def _on_auto_pick_reward_toggled(self, checked: bool):
+        if not getattr(self, '_loading_profile', False):
+            self._on_save(show_flash=False, interpret_inputs=False)
+            self._flash_status_bar('Auto-pick event reward enabled' if checked else 'Auto-pick event reward disabled')
+
+    def auto_pick_event_reward(self) -> bool:
+        return bool(getattr(self._auto_pick_reward_toggle, 'isChecked', lambda: True)()) if hasattr(self, '_auto_pick_reward_toggle') else True
 
     def set_trace_attack_checked(self, checked: bool):
         if not hasattr(self, '_trace_attack_toggle'):
@@ -743,6 +757,7 @@ class SettingsPage(QWidget):
         self._de_toggle.toggled.connect(auto_save)
         self._minimize_on_run_toggle.toggled.connect(auto_save)
         self._trace_attack_toggle.toggled.connect(auto_save)
+        self._auto_pick_reward_toggle.toggled.connect(auto_save)
 
     def _reload_earthquake(self):
         self._loading_profile = True
@@ -767,6 +782,8 @@ class SettingsPage(QWidget):
                 self._minimize_on_run_toggle.setChecked(bool(getattr(settings, 'minimize_on_run', False)))
             if hasattr(self, '_trace_attack_toggle'):
                 self._trace_attack_toggle.setChecked(bool(getattr(settings, 'trace_next_attack', False)))
+            if hasattr(self, '_auto_pick_reward_toggle'):
+                self._auto_pick_reward_toggle.setChecked(bool(getattr(settings, 'auto_pick_event_reward', True)))
         finally:
             self._loading_profile = False
 
@@ -801,6 +818,7 @@ class SettingsPage(QWidget):
             tracker_color = TRACKER_COLOR_DEFAULT,
             minimize_on_run = self.minimize_on_run(),
             trace_next_attack = self.trace_next_attack(),
+            auto_pick_event_reward = self.auto_pick_event_reward(),
         ))
         if hasattr(self, '_player_rows'):
             self._save_players()

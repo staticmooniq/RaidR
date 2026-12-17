@@ -937,16 +937,22 @@ deselect, which would eat the upcoming Attack click.'''
         '''If a Star Bonus / chest Claim or Continue button is visible, click it and tap through.'''
         if frame is None:
             return False
-        for tmpl in ('chestclaim.png', 'chestcontinue.png'):
+        for tmpl in ('starbonus_claim.png', 'chestclaim.png', 'claim_btn.png', 'chestcontinue.png'):
             if not get_template_path(tmpl).is_file():
                 continue
             (x, y) = self.vision.find_template(frame, tmpl)
             if not x:
                 continue
-            if tmpl == 'chestclaim.png':
-                logger.info('Home Village: chestclaim.png detected — clicking Claim and opening chest')
+            if tmpl in ('starbonus_claim.png', 'chestclaim.png'):
+                logger.info('Home Village: %s detected — clicking Claim and opening chest', tmpl)
                 self.input.click(x, y, pause = 0.4)
                 self._tap_empty_until_chest_continue()
+            elif tmpl == 'claim_btn.png':
+                logger.info('Home Village: claim_btn.png detected — clicking Claim')
+                self.input.click(x, y, pause = 0.6)
+                after = self.window.screenshot()
+                if after is not None and not self.vision.find_template(after, 'attack.png')[0]:
+                    self._tap_empty_until_chest_continue()
             else:
                 logger.info('Home Village: chestcontinue.png detected — clicking Continue')
                 self.input.click(x, y, pause = 0.25)

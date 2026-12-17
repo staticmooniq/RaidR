@@ -67,6 +67,7 @@ class ProfileSettings:
     tracker_color: str = TRACKER_COLOR_DEFAULT
     minimize_on_run: bool = False
     trace_next_attack: bool = False
+    auto_pick_event_reward: bool = True
 
 
 def get_settings_path():
@@ -196,7 +197,8 @@ def load_profile_settings():
             tracker_style = _normalize_tracker_style(raw.get('tracker_style', TRACKER_STYLE_BOTH)),
             tracker_color = _normalize_tracker_color(raw.get('tracker_color', TRACKER_COLOR_DEFAULT)),
             minimize_on_run = bool(raw.get('minimize_on_run', False)),
-            trace_next_attack = bool(raw.get('trace_next_attack', False)))
+            trace_next_attack = bool(raw.get('trace_next_attack', False)),
+            auto_pick_event_reward = bool(raw.get('auto_pick_event_reward', True)))
     except (json.JSONDecodeError, OSError):
         return ProfileSettings()
 
@@ -219,6 +221,7 @@ def save_profile_settings(settings):
         tracker_style = _normalize_tracker_style(getattr(settings, 'tracker_style', TRACKER_STYLE_BOTH)),
         tracker_color = _normalize_tracker_color(getattr(settings, 'tracker_color', TRACKER_COLOR_DEFAULT)),
         minimize_on_run = bool(getattr(settings, 'minimize_on_run', False)),
-        trace_next_attack = bool(getattr(settings, 'trace_next_attack', False)))
+        trace_next_attack = bool(getattr(settings, 'trace_next_attack', False)),
+        auto_pick_event_reward = bool(getattr(settings, 'auto_pick_event_reward', True)))
     payload = asdict(normalized)
     atomic_write_text(path, json.dumps(payload, indent = 2), encoding = 'utf-8')
