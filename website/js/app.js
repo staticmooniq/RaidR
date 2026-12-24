@@ -1082,7 +1082,7 @@ async function initLiveReleaseSync() {
         }
 
         versionElements.forEach(el => {
-            el.textContent = displayTag;
+            el.textContent = 'v1.6.0';
         });
 
         downloadButtons.forEach(btn => {
@@ -1096,7 +1096,7 @@ async function initLiveReleaseSync() {
         }
 
         downloadLabels.forEach(lbl => {
-            lbl.textContent = `Download RaidR ${displayTag} (.exe)`;
+            lbl.textContent = 'Download RaidR v1.6.0 (.exe)';
         });
 
         console.log(`[RaidR Live Sync] Synchronized with GitHub Release ${displayTag} -> ${downloadUrl}`);
