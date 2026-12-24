@@ -1278,6 +1278,131 @@
         </div>
     </footer>
 
+    <!-- Download / Upgrade Modal (Free vs. RaidR Pro) -->
+    <div id="download-modal" class="raidr-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="download-modal-title" aria-hidden="true">
+        <div class="raidr-modal-card" data-lenis-prevent>
+            <div class="raidr-modal-grain" aria-hidden="true"></div>
+
+            <!-- Header -->
+            <div class="raidr-modal-header">
+                <div class="flex items-center gap-2.5">
+                    <span class="raidr-modal-pill">LIFETIME DROP</span>
+                    <span class="text-xs font-mono text-slate-400">v1.5+ Pro Ready</span>
+                </div>
+                <button id="download-modal-close" class="raidr-modal-close" type="button" aria-label="Close download modal">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Body -->
+            <div class="raidr-modal-body">
+                <!-- Catchy Hook & Pricing -->
+                <div class="text-center mb-6">
+                    <h2 id="download-modal-title" class="font-clash text-2xl sm:text-4xl text-white tracking-wide leading-tight mb-2">
+                        One drop. Zero grind. Lifetime access.
+                    </h2>
+                    <p class="text-xs sm:text-sm text-slate-400 max-w-md mx-auto leading-relaxed">
+                        Cheaper than a <span class="raidr-gold-pass">Gold Pass</span> — and it never expires.
+                    </p>
+
+                    <div class="inline-flex items-baseline gap-2 mt-4 px-4 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25">
+                        <span class="text-lg sm:text-xl font-bold text-emerald-400 font-mono">$4.50</span>
+                        <span class="text-xs font-semibold text-emerald-200/90">one-time</span>
+                        <span class="text-[11px] text-slate-400">· lifetime updates, no sub</span>
+                    </div>
+                </div>
+
+                <!-- RaidR Pro Feature Highlights -->
+                <div class="raidr-pro-features mb-4">
+                    <div class="raidr-pro-features-head">What's inside RaidR Pro</div>
+                    <ul class="raidr-pro-list">
+                        <li><span class="raidr-pro-dot"></span><span><strong>Priority Discord support</strong> — faster fixes &amp; direct help</span></li>
+                        <li><span class="raidr-pro-dot"></span><span><strong>Raid &amp; war support</strong> — weekend raids &amp; war prep helpers</span></li>
+                        <li><span class="raidr-pro-dot"></span><span><strong>Clan donations &amp; requests</strong> — automated troop cycles</span></li>
+                        <li><span class="raidr-pro-dot"></span><span><strong>Multi-instance</strong> <span class="raidr-upcoming-tag">UPCOMING</span> — run multiple villages together</span></li>
+                        <li><span class="raidr-pro-dot"></span><span><strong>First access</strong> — early feature drops before public release</span></li>
+                        <li><span class="raidr-pro-dot"></span><span><strong>Run until max / rush TH speedruns</strong> — smart loop until maxed</span></li>
+                    </ul>
+                </div>
+
+                <!-- Collapsed-by-default Detailed Stats Accordion -->
+                <div class="raidr-accordion mb-6">
+                    <button id="raidr-details-toggle" class="raidr-accordion-trigger" type="button" aria-expanded="false" aria-controls="raidr-details-panel">
+                        <span class="flex items-center gap-2">
+                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400/80"></span>
+                            <span>Detailed comparison &amp; stats</span>
+                        </span>
+                        <svg id="raidr-details-chevron" class="w-4 h-4 text-slate-400 transition-transform duration-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </button>
+                    <div id="raidr-details-panel" class="raidr-accordion-panel" aria-hidden="true">
+                        <div class="raidr-accordion-inner">
+                            <div class="raidr-detail-section">
+                                <div class="raidr-detail-title">Automation Limits</div>
+                                <div class="raidr-detail-row"><span>Accounts managed</span><span class="font-mono text-slate-400">1 vs. <strong class="text-emerald-400">Unlimited</strong></span></div>
+                                <div class="raidr-detail-row"><span>Custom deploy strategies</span><span class="font-mono text-slate-400">Basic vs. <strong class="text-emerald-400">Per-Account</strong></span></div>
+                                <div class="raidr-detail-row"><span>Cycle &amp; reward tracking</span><span class="font-mono text-slate-400">Manual vs. <strong class="text-emerald-400">SQLite Dashboard</strong></span></div>
+                            </div>
+                            <div class="raidr-detail-section">
+                                <div class="raidr-detail-title">Update Channels</div>
+                                <div class="raidr-detail-row"><span>Free release channel</span><span class="font-mono text-slate-300">Public GitHub Releases</span></div>
+                                <div class="raidr-detail-row"><span>Pro release channel</span><span class="font-mono text-emerald-400">Private Supabase Storage (silent swap)</span></div>
+                                <div class="raidr-detail-row"><span>Future feature drops</span><span class="font-mono text-emerald-400">All included forever</span></div>
+                            </div>
+                            <div class="raidr-detail-section">
+                                <div class="raidr-detail-title">Licensing &amp; Device Rules</div>
+                                <div class="raidr-detail-row"><span>License model</span><span class="font-mono text-emerald-400">$4.50 one-time · Lifetime</span></div>
+                                <div class="raidr-detail-row"><span>Device binding</span><span class="font-mono text-slate-300">1 PC (HWID locked on first launch)</span></div>
+                                <div class="raidr-detail-row"><span>Payment verification</span><span class="font-mono text-slate-300">Razorpay server-side webhook</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Razorpay Status Feedback -->
+                <div id="raidr-checkout-status" class="raidr-checkout-status hidden" role="status" aria-live="polite"></div>
+
+                <!-- Split Download / Checkout Footer -->
+                <div class="raidr-modal-footer">
+                    <div class="raidr-footer-col raidr-footer-pro">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="text-xs font-bold uppercase tracking-wider text-emerald-400">Premium — Lifetime</span>
+                            <span class="text-xs font-mono font-bold text-white">$4.50</span>
+                        </div>
+                        <button id="modal-pro-checkout-btn" class="web-theme-accent-btn w-full py-3 px-4 rounded-xl text-white font-bold text-sm flex items-center justify-center gap-2 transition-all hover:-translate-y-0.5 cursor-pointer" type="button">
+                            <svg class="w-4 h-4 fill-none stroke-current" stroke-width="2.2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                            </svg>
+                            <span id="modal-pro-btn-label">Buy RaidR Pro — $4.50</span>
+                        </button>
+                        <p class="text-[11px] text-slate-400 mt-2 text-center">UPI, Cards &amp; International via Razorpay</p>
+                    </div>
+
+                    <div class="raidr-footer-col raidr-footer-free">
+                        <div class="flex items-center justify-between mb-1.5">
+                            <span class="text-xs font-bold uppercase tracking-wider text-slate-400">Free Build</span>
+                            <span class="text-xs font-mono text-slate-500 live-release-version">v1.4</span>
+                        </div>
+                        <a id="modal-free-download-btn" href="https://github.com/staticmooniq/RaidR/releases/latest" class="raidr-free-btn w-full py-3 px-4 rounded-xl text-slate-200 font-semibold text-sm flex items-center justify-center gap-2 transition-all">
+                            <svg class="w-4 h-4 fill-none stroke-current" stroke-width="2.2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+                            </svg>
+                            <span>Download Free (.exe)</span>
+                        </a>
+                        <p class="text-[11px] text-slate-500 mt-2 text-center">Latest public GitHub release</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Razorpay Checkout SDK (Loaded deferred for fast page load) -->
+    <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
+    <!-- Configurable RaidR Pro Checkout Settings -->
+    <script src="js/config.js"></script>
     <!-- Lenis Smooth Scroll Engine (macOS inertia physics) -->
     <script src="js/lenis.min.js"></script>
     <!-- App Logic Script -->

@@ -241,6 +241,7 @@ document.addEventListener('DOMContentLoaded', () => {
     init3DParallaxCards();
     initInfiniteMomentumCarousel();
     initLiveReleaseSync();
+    initDownloadModal();
     initLiveAttackShowcase();
     initEmulatorFlexibilityShowcase();
 });
@@ -1086,7 +1087,13 @@ async function initLiveReleaseSync() {
 
         downloadButtons.forEach(btn => {
             btn.href = downloadUrl;
+            btn.setAttribute('data-release-url', downloadUrl);
         });
+
+        const modalFreeBtn = document.getElementById('modal-free-download-btn');
+        if (modalFreeBtn) {
+            modalFreeBtn.href = downloadUrl;
+        }
 
         downloadLabels.forEach(lbl => {
             lbl.textContent = `Download RaidR ${displayTag} (.exe)`;
@@ -1095,6 +1102,156 @@ async function initLiveReleaseSync() {
         console.log(`[RaidR Live Sync] Synchronized with GitHub Release ${displayTag} -> ${downloadUrl}`);
     } catch (err) {
         console.log('[RaidR Live Sync] Using baked v1.4 defaults', err);
+    }
+}
+
+/* -------------------------------------------------------------
+ * 16B. DOWNLOAD / PRO UPGRADE MODAL & RAZORPAY CHECKOUT
+ * ------------------------------------------------------------- */
+function initDownloadModal() {
+    const modal = document.getElementById('download-modal');
+    if (!modal) return;
+
+    const closeBtn = document.getElementById('download-modal-close');
+    const triggers = document.querySelectorAll('.live-download-btn');
+    const accordionTrigger = document.getElementById('raidr-details-toggle');
+    const accordionPanel = document.getElementById('raidr-details-panel');
+    const proBtn = document.getElementById('modal-pro-checkout-btn');
+    const proBtnLabel = document.getElementById('modal-pro-btn-label');
+    const statusBox = document.getElementById('raidr-checkout-status');
+
+    function setStatus(message, type = 'warning') {
+        if (!statusBox) return;
+        statusBox.textContent = message;
+        statusBox.classList.remove('hidden', 'is-success');
+        if (type === 'success') statusBox.classList.add('is-success');
+    }
+
+    function clearStatus() {
+        if (!statusBox) return;
+        statusBox.textContent = '';
+        statusBox.classList.add('hidden');
+        statusBox.classList.remove('is-success');
+    }
+
+    function openModal(e) {
+        if (e) e.preventDefault();
+        clearStatus();
+        modal.classList.add('is-open');
+        modal.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+        if (window.sfx && typeof window.sfx.tick === 'function') window.sfx.tick(620, 0.04);
+    }
+
+    function closeModal() {
+        modal.classList.remove('is-open');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+    }
+
+    triggers.forEach(btn => {
+        btn.addEventListener('click', openModal);
+    });
+
+    if (closeBtn) closeBtn.addEventListener('click', closeModal);
+
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeModal();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && modal.classList.contains('is-open')) {
+            closeModal();
+        }
+    });
+
+    if (accordionTrigger && accordionPanel) {
+        accordionTrigger.addEventListener('click', () => {
+            const expanded = accordionTrigger.getAttribute('aria-expanded') === 'true';
+            accordionTrigger.setAttribute('aria-expanded', String(!expanded));
+            accordionPanel.setAttribute('aria-hidden', String(expanded));
+            accordionPanel.classList.toggle('is-expanded', !expanded);
+        });
+    }
+
+    if (proBtn) {
+        proBtn.addEventListener('click', async () => {
+            const cfg = window.RAIDR_PRO_CONFIG || {};
+            const apiBase = String(cfg.apiBaseUrl || '').replace(/\/+$/, '');
+            if (typeof window.Razorpay !== 'function') {
+                setStatus('Payment SDK is still loading. Please try again in a moment.');
+                return;
+            }
+
+            proBtn.disabled = true;
+            if (proBtnLabel) proBtnLabel.textContent = 'Creating order...';
+            clearStatus();
+
+            try {
+                const orderRes = await fetch(`${apiBase}/api/razorpay/create-order`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+                const orderData = await orderRes.json();
+                if (!orderRes.ok || !orderData.order_id) {
+                    throw new Error(orderData.error || 'Could not create Razorpay order.');
+                }
+
+                const rzp = new window.Razorpay({
+                    key: orderData.key_id || cfg.razorpayKeyId,
+                    order_id: orderData.order_id,
+                    amount: orderData.amount,
+                    currency: orderData.currency,
+                    name: cfg.productName || 'RaidR Pro (Lifetime)',
+                    description: cfg.productDescription || 'One-time payment. Lifetime access.',
+                    theme: { color: cfg.themeColor || '#10B981' },
+                    handler: async function (response) {
+                        if (proBtnLabel) proBtnLabel.textContent = 'Verifying payment...';
+                        try {
+                            const verifyRes = await fetch(`${apiBase}/api/razorpay/verify-payment`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    razorpay_order_id: response.razorpay_order_id,
+                                    razorpay_payment_id: response.razorpay_payment_id,
+                                    razorpay_signature: response.razorpay_signature
+                                })
+                            });
+                            const verifyData = await verifyRes.json();
+                            if (verifyRes.ok && verifyData.verified) {
+                                const keyNote = verifyData.license_key ? ` License Key: ${verifyData.license_key}` : '';
+                                setStatus(`Payment verified! (ID: ${response.razorpay_payment_id}).${keyNote}`, 'success');
+                                if (proBtnLabel) proBtnLabel.textContent = 'Payment Verified ✓';
+                                if (verifyData.download_url) {
+                                    window.location.href = verifyData.download_url;
+                                }
+                            } else {
+                                setStatus(`Verification failed: ${verifyData.error || 'Invalid signature.'}`);
+                                proBtn.disabled = false;
+                                if (proBtnLabel) proBtnLabel.textContent = 'Buy RaidR Pro — $4.50';
+                            }
+                        } catch (verifyErr) {
+                            setStatus('Could not verify payment with server. Keep your payment ID: ' + response.razorpay_payment_id);
+                            proBtn.disabled = false;
+                            if (proBtnLabel) proBtnLabel.textContent = 'Buy RaidR Pro — $4.50';
+                        }
+                    },
+                    modal: {
+                        ondismiss: function () {
+                            proBtn.disabled = false;
+                            if (proBtnLabel) proBtnLabel.textContent = 'Buy RaidR Pro — $4.50';
+                            setStatus('Checkout cancelled. No payment was charged.');
+                        }
+                    }
+                });
+                rzp.open();
+            } catch (err) {
+                proBtn.disabled = false;
+                if (proBtnLabel) proBtnLabel.textContent = 'Buy RaidR Pro — $4.50';
+                setStatus(err && err.message ? err.message : 'Could not start Razorpay checkout.');
+            }
+        });
     }
 }
 

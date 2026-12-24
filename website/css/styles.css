@@ -1912,3 +1912,336 @@ html.lenis, html.lenis body {
     }
 }
 
+/* --------------------------------------------------------------------------
+ * DOWNLOAD / PRO UPGRADE MODAL (FROSTED CHARCOAL + SUBTLE FILM GRAIN)
+ * -------------------------------------------------------------------------- */
+.raidr-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(5, 7, 10, 0.78);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.raidr-modal-backdrop.is-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+.raidr-modal-card {
+    position: relative;
+    width: 100%;
+    max-width: 640px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 22px;
+    background: linear-gradient(165deg, rgba(16, 20, 26, 0.96) 0%, rgba(10, 13, 17, 0.98) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: 0 32px 80px -16px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(16, 185, 129, 0.08) inset;
+    transform: translateY(18px) scale(0.97);
+    opacity: 0;
+    transition: transform 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.raidr-modal-backdrop.is-open .raidr-modal-card {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+}
+
+.raidr-modal-grain {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    opacity: 0.035;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.75) 0.5px, transparent 0.5px);
+    background-size: 3px 3px;
+}
+
+.raidr-modal-header {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 22px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.raidr-modal-pill {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    padding: 3px 9px;
+    border-radius: 999px;
+    color: #6EE7B7;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+}
+
+.raidr-modal-close {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94A3B8;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.raidr-modal-close:hover {
+    color: #F8FAFC;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.18);
+}
+
+.raidr-modal-body {
+    position: relative;
+    z-index: 1;
+    padding: 22px;
+}
+
+/* Gold Pass gradient highlight */
+.raidr-gold-pass {
+    font-weight: 800;
+    background: linear-gradient(135deg, #FEF08A 0%, #F59E0B 48%, #D97706 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    letter-spacing: 0.01em;
+}
+
+/* Pro Feature Bullet List */
+.raidr-pro-features {
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+    overflow: hidden;
+}
+
+.raidr-pro-features-head {
+    padding: 10px 14px;
+    background: rgba(255, 255, 255, 0.03);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    font-size: 11px;
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #34D399;
+}
+
+.raidr-pro-list {
+    list-style: none;
+    margin: 0;
+    padding: 10px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.raidr-pro-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: #CBD5E1;
+}
+
+.raidr-pro-list strong {
+    color: #F8FAFC;
+    font-weight: 600;
+}
+
+.raidr-pro-dot {
+    width: 6px;
+    height: 6px;
+    margin-top: 6px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: #10B981;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.55);
+}
+
+.raidr-upcoming-tag {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    margin-left: 4px;
+    color: #FDE68A;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    vertical-align: middle;
+}
+
+/* Collapsed Accordion */
+.raidr-accordion {
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+    overflow: hidden;
+}
+
+.raidr-accordion-trigger {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #CBD5E1;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background 0.2s ease, color 0.2s ease;
+}
+
+.raidr-accordion-trigger:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: #F8FAFC;
+}
+
+.raidr-accordion-trigger[aria-expanded="true"] #raidr-details-chevron {
+    transform: rotate(180deg);
+    color: #34D399;
+}
+
+.raidr-accordion-panel {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.34s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.raidr-accordion-panel.is-expanded {
+    grid-template-rows: 1fr;
+}
+
+.raidr-accordion-inner {
+    overflow: hidden;
+    padding: 0 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.raidr-accordion-panel.is-expanded .raidr-accordion-inner {
+    padding: 4px 14px 14px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.raidr-detail-section {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.raidr-detail-title {
+    font-size: 10.5px;
+    font-family: 'JetBrains Mono', monospace;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #64748B;
+    margin-top: 6px;
+}
+
+.raidr-detail-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    color: #CBD5E1;
+}
+
+/* Status Notice */
+.raidr-checkout-status {
+    margin-bottom: 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.1);
+    color: #FDE68A;
+}
+
+.raidr-checkout-status.is-success {
+    border-color: rgba(16, 185, 129, 0.4);
+    background: rgba(16, 185, 129, 0.12);
+    color: #A7F3D0;
+}
+
+/* Split Footer */
+.raidr-modal-footer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.raidr-footer-col {
+    padding: 14px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.raidr-footer-pro {
+    border-color: rgba(16, 185, 129, 0.25);
+    background: rgba(16, 185, 129, 0.05);
+}
+
+.raidr-free-btn {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    text-decoration: none;
+}
+
+.raidr-free-btn:hover {
+    background: rgba(255, 255, 255, 0.11);
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #FFFFFF;
+}
+
+@media (max-width: 639px) {
+    .raidr-modal-body {
+        padding: 16px;
+    }
+    .raidr-modal-footer {
+        grid-template-columns: 1fr;
+    }
+    .raidr-compare-row {
+        grid-template-columns: 1fr 56px 56px;
+        font-size: 12px;
+        padding: 9px 10px;
+    }
+    .raidr-detail-row {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+    }
+}
+
+

@@ -42,3 +42,8 @@ debug/
 # Experimental C# / WinUI rewrite (local sandbox only — never track or publish)
 Experimental/
 experimental/
+
+# Local secrets & environment variables (never commit!)
+.env
+.env.local
+.env*.local
